@@ -568,7 +568,10 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
         c_sum += (double)o->genome.n_ch;
         h_sum += (double)o->genome.brain.n_hidden;
         v_sum += (double)o->last_speed;
-        if (hp) n_prop++; if (hs) n_sh++; if (he) n_eye++; if (hg) n_gl++;
+        if (hp) n_prop++;
+        if (hs) n_sh++;
+        if (he) n_eye++;
+        if (hg) n_gl++;
         if (o->genome.brain.n_hidden > CFL_BASE_H) n_brn++;
         for (int r = 0; r < 6; r++) if (has_rx[r]) guild_cnt[r]++;
 

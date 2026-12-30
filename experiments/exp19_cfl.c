@@ -515,8 +515,10 @@ static int gate5a_zygote_embryogenesis(void) {
             get_channel_world_com(w, d, 0, &cx, &cy);
             get_channel_world_com(w, d, eye_ch, &ex, &ey);
             float dx = ex - cx, dy = ey - cy;
-            if (dx > 128.0f) dx -= 256.0f; if (dx < -128.0f) dx += 256.0f;
-            if (dy > 128.0f) dy -= 256.0f; if (dy < -128.0f) dy += 256.0f;
+            if (dx > 128.0f) dx -= 256.0f;
+            if (dx < -128.0f) dx += 256.0f;
+            if (dy > 128.0f) dy -= 256.0f;
+            if (dy < -128.0f) dy += 256.0f;
             float n = sqrtf(dx * dx + dy * dy);
             if (n > 0.2f) eye_fwd_dot = (dx * d->heading_x + dy * d->heading_y) / n;
         }
@@ -2041,7 +2043,10 @@ static void run_evolve(int N, int steps, int target_steps, unsigned int seed, in
                         if (rx >= 0 && rx < CFL_N_GLAND_RX) has_rx[rx] = true;
                     }
                 }
-                if (hp) n_prop++; if (hs) n_sh++; if (he) n_eye++; if (hg) n_gl++;
+                if (hp) n_prop++;
+                if (hs) n_sh++;
+                if (he) n_eye++;
+                if (hg) n_gl++;
                 for (int r = 0; r < CFL_N_GLAND_RX; r++) if (has_rx[r]) rx_cnt[r]++;
                 if (o->genome.brain.n_hidden > CFL_BASE_H) n_brn++;
             }

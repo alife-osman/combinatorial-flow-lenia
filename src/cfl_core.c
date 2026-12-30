@@ -5324,7 +5324,10 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
                 }
             }
         }
-        if (hp) n_prop++; if (hs) n_sh++; if (he) n_eye++; if (hg) n_gl++;
+        if (hp) n_prop++;
+        if (hs) n_sh++;
+        if (he) n_eye++;
+        if (hg) n_gl++;
     }
 
     double f0_s = 0.0, f1_s = 0.0, fd_s = 0.0;
@@ -5519,7 +5522,10 @@ int cfl_rec_capture_closeup(CflRecorder *r, const CflWorld *w, int *target_org_i
             else if (tp == ORG_EYESPOT) he = true;
             else if (tp == ORG_GLAND) hg = true;
         }
-        if (hp) n_prop++; if (hs) n_sh++; if (he) n_eye++; if (hg) n_gl++;
+        if (hp) n_prop++;
+        if (hs) n_sh++;
+        if (he) n_eye++;
+        if (hg) n_gl++;
 
         // Check if organism tile overlaps the [x0, x0+CN) x [y0, y0+CN) crop window
         int dxo = (o->ox - x0) & maskN;
