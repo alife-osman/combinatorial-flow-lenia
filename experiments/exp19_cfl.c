@@ -1078,9 +1078,37 @@ static int test_c1_mitosis_impl(bool quiet) {
     int n_alive = cfl_alive_count(w);
     cfl_destroy(w);
 
-    int pass = (max_org_mass < 300.0 && n_mit >= 3 && maxG >= 2 && rel_dE < 1e-6);
-    printf("  [R3.3 C=1 Mitosis] alive=%d | total_mitosis=%d (>=3) | maxG=%d (>=2) | max_M=%.1f (<300) | rel|dE|=%.2e | %s\n",
-           n_alive, n_mit, maxG, max_org_mass, rel_dE, pass ? "PASS" : "FAIL");
+    // Regression: calm food-free C=1 cells (M0=130, 170) stay quiescent without premature dissolution,
+    // and M0=240 (age >= T_mat=250) cleaves conservatively with zero Fdet dissolution.
+    double calm_dS_max = 0.0;
+    float calm_drift_130 = 0.0f, calm_drift_170 = 0.0f;
+    {
+        float m0s[3] = {130.0f, 170.0f, 240.0f};
+        for (int ci = 0; ci < 3; ci++) {
+            CflParams pc = cfl_default_params(256, 33100u + (uint32_t)ci);
+            pc.enable_food = false; pc.enable_wisps = false; pc.enable_biomes = false;
+            pc.enable_reef = false; pc.enable_predation = false; pc.enable_budding = false;
+            pc.enable_senescence = false; pc.enable_pde_mitosis = true;
+            CflWorld *wc = cfl_create(&pc);
+            CflGenome gc = cfl_founder_proto_cell();
+            int sc = cfl_seed_adult(wc, &gc, 128.0f, 128.0f, 0.0f, m0s[ci]);
+            float x0 = wc->orgs[sc].com_wx, y0 = wc->orgs[sc].com_wy;
+            for (int t = 0; t < 600; t++) cfl_step(wc);
+            float dx = wc->orgs[sc].com_wx - x0, dy = wc->orgs[sc].com_wy - y0;
+            float dr = sqrtf(dx * dx + dy * dy);
+            double fd = 0.0;
+            for (int idx = 0; idx < 256 * 256; idx++) fd += wc->Fdet[idx];
+            if (fd > calm_dS_max) calm_dS_max = fd;
+            if (ci == 0) calm_drift_130 = dr;
+            if (ci == 1) calm_drift_170 = dr;
+            cfl_destroy(wc);
+        }
+    }
+
+    int pass = (max_org_mass < 300.0 && n_mit >= 3 && maxG >= 2 && rel_dE < 1e-6 &&
+                calm_dS_max < 1e-3 && calm_drift_130 < 0.05f && calm_drift_170 < 0.80f);
+    printf("  [R3.3 C=1 Mitosis] alive=%d | total_mitosis=%d (>=3) | maxG=%d (>=2) | max_M=%.1f (<300) | calm(d130=%.4f d170=%.3f dS=%.3f) | rel|dE|=%.2e | %s\n",
+           n_alive, n_mit, maxG, max_org_mass, calm_drift_130, calm_drift_170, calm_dS_max, rel_dE, pass ? "PASS" : "FAIL");
     return pass;
 }
 
@@ -1264,10 +1292,46 @@ static int test_v3_r32_vcol_and_gape(void) {
     double big_dmg = mp_big0 - cfl_org_mass(&w->orgs[sp]);
     cfl_destroy(w);
 
+    // Active non-shelled head-on collision checks: Core+Prop+EyeSpot+Gland and C=2 Core+Prop at nn_out[0]=0.4..1.0
+    int ns_ghost = 0, ns_det = 0;
+    float ns_min_sep = 1e9f;
+    for (int scase = 0; scase < 3; scase++) {
+        CflParams pn = cfl_default_params(256, 32090u + (uint32_t)scase);
+        pn.enable_food = false; pn.enable_wisps = false; pn.enable_biomes = false;
+        pn.enable_reef = false; pn.enable_predation = false; pn.enable_budding = false;
+        pn.enable_senescence = false; pn.enable_pde_mitosis = false;
+        pn.force_ctrnn_override = true;
+        pn.forced_nn_out[0] = (scase == 0) ? 0.4f : 1.0f;
+        CflWorld *wn = cfl_create(&pn);
+        CflGenome gna = (scase < 2) ? cfl_founder_proto_swimmer() : cfl_founder_4organ_test();
+        CflGenome gnb = (scase < 2) ? cfl_founder_proto_swimmer() : cfl_founder_4organ_test();
+        if (scase == 2) {
+            uint32_t rna = 12345u, rnb = 12345u;
+            cfl_drop_organ(&gna, 2); cfl_add_organ(&gna, ORG_EYESPOT, &rna);
+            cfl_drop_organ(&gnb, 2); cfl_add_organ(&gnb, ORG_EYESPOT, &rnb);
+        }
+        gna.kin_tag[0] = 0.1f; gna.kin_tag[1] = 0.1f;
+        gnb.kin_tag[0] = 0.9f; gnb.kin_tag[1] = 0.9f;
+        int ia = cfl_seed_adult(wn, &gna, 114.0f, 128.0f, 0.0f, 95.0f);
+        int ib = cfl_seed_adult(wn, &gnb, 142.0f, 128.0f, (float)M_PI, 95.0f);
+        for (int t = 1; t <= 250; t++) {
+            cfl_step(wn);
+            float dx = wn->orgs[ib].com_wx - wn->orgs[ia].com_wx;
+            float dy = wn->orgs[ib].com_wy - wn->orgs[ia].com_wy;
+            float sep = sqrtf(dx * dx + dy * dy);
+            if (sep < ns_min_sep) ns_min_sep = sep;
+            if (sep < 2.0f || (dx <= 0.0f && fabsf(dy) < 4.0f)) ns_ghost++;
+            if (wn->orgs[ia].detach_steps > ns_det) ns_det = wn->orgs[ia].detach_steps;
+            if (wn->orgs[ib].detach_steps > ns_det) ns_det = wn->orgs[ib].detach_steps;
+        }
+        cfl_destroy(wn);
+    }
+
     int pass = (p.gape_floor == 0.72f && max_detach == 0 && max_pas_sep < 8.5f && min_sep > 3.5f &&
-                halo_dmg > 0.05 && col_sh > 1.5 * col_core && big_dmg > 0.5);
-    printf("  detach=%d | min_sep=%.2f pas_sep=%.2f | halo_dmg=%.2f | col(sh=%.1f > 1.5*core=%.1f) | gape0.72_dmg=%.2f | %s\n",
-           max_detach, min_sep, max_pas_sep, halo_dmg, col_sh, col_core, big_dmg, pass ? "PASS" : "FAIL");
+                halo_dmg > 0.05 && col_sh > 1.5 * col_core && big_dmg > 0.5 &&
+                ns_ghost == 0 && ns_det == 0 && ns_min_sep > 2.0f);
+    printf("  detach=%d | min_sep=%.2f pas_sep=%.2f | noshell_ho(ghost=%d det=%d sep=%.2f) | halo_dmg=%.2f | col(sh=%.1f > 1.5*core=%.1f) | gape0.72_dmg=%.2f | %s\n",
+           max_detach, min_sep, max_pas_sep, ns_ghost, ns_det, ns_min_sep, halo_dmg, col_sh, col_core, big_dmg, pass ? "PASS" : "FAIL");
     return pass;
 }
 
@@ -1691,8 +1755,10 @@ static void run_evolve(int N, int steps, int target_steps, unsigned int seed, in
                        const char *cinema_prefix, int cinema_stride, int cinema_frames, int cinema_every,
                        const char *closeup_prefix, int closeup_stride, int closeup_frames, int closeup_every,
                        int closeup_res, int org_id) {
-    if (ckpt_dir && cfl_ckpt_is_done(ckpt_dir)) {
-        printf("  [CKPT] DONE marker already present in %s; exiting cleanly.\n", ckpt_dir);
+    const char *done_dir = (ckpt_dir && cfl_ckpt_is_done(ckpt_dir)) ? ckpt_dir :
+                           (resume_dir && cfl_ckpt_is_done(resume_dir)) ? resume_dir : NULL;
+    if (done_dir) {
+        printf("  [CKPT] DONE marker already present in %s; exiting cleanly.\n", done_dir);
         fflush(stdout);
         return;
     }

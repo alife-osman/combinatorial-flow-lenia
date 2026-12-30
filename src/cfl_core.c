@@ -490,7 +490,7 @@ CflParams cfl_default_params(int N, unsigned int seed) {
     p.smooth_steric_field = false;
 
     // v3.0 Phase 1 physics, brain-tissue & reef upgrades (CFLSNAP1 v6)
-    p.k_col = 2.20f;
+    p.k_col = 32.0f;
     p.col_a_thresh = 0.13f;
     p.col_max_frac = 0.35f;
     p.gape_floor = 0.72f;
@@ -634,7 +634,7 @@ static CflOrganSpec make_default_organ(CflOrganType type, bool calibrated_swimme
         o.k_self      = make_gauss_kernel(0.55f, 0.12f, 0.30f, 0.16f, 0.14f, 1.15f);
         o.k_from_core = make_gauss_kernel(0.88f, 0.38f, 0.24f, 0.24f, 0.18f, 1.48f);
         o.k_to_core   = make_gauss_kernel(0.80f, 0.40f, 0.20f, 0.25f, 0.15f, 0.0f); // Strictly 0!
-        o.h_from_prop = -1.60f; // strong repulsion from posterior Propulsor -> compact anterior nose!
+        o.h_from_prop = -1.15f; // repulsion from posterior Propulsor -> compact anterior nose!
         o.h_bilat     = -0.25f; // midline anterior nose (can evolve > 0 into paired stereo bilateral eyes!)
         o.asym_a1     = 0.20f;  // anterior focus
         o.dev_mass_thresh = 24.0f;
@@ -2382,14 +2382,16 @@ static void org_step_flow(CflWorld *w, CflOrg *org, CflScratch *sc) {
     float hs_m2 = (w->p.hd_scale > 0.5f) ? w->p.hd_scale : 1.0f;
     float hs2_m2 = hs_m2 * hs_m2;
     {
-        if (w->p.enable_pde_mitosis && !has_expressed_prop && m_loc_tot > 140.0 * (double)hs2_m2 &&
-            w->p.mitosis_asym_eps > 0.0f) {
+        if (w->p.enable_pde_mitosis && !has_expressed_prop &&
+            org->age >= w->p.T_mat && org->bud_cooldown == 0 &&
+            m_loc_tot > 140.0 * (double)hs2_m2 && w->p.mitosis_asym_eps > 0.0f) {
             float ctx = org->core_com_tx, cty = org->core_com_ty;
             float inv_4hs2 = 1.0f / (4.0f * hs2_m2);
             float eps_asym = w->p.mitosis_asym_eps;
             float *a0 = org->A[0];
             float *qbuf = sc->tmp_re;
-            double m_old = 0.0, q_wsum = 0.0, cxx = 0.0, cxy = 0.0, cr2 = 0.0;
+            double m_old = 0.0, sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0, syy = 0.0;
+            double cxx = 0.0, cxy = 0.0, cr2 = 0.0;
             for (int y = 0; y < T; y++) {
                 float dy = torus_delta((float)y, cty, (float)T);
                 int row = y * T;
@@ -2399,6 +2401,11 @@ static void org_step_flow(CflWorld *w, CflOrg *org, CflScratch *sc) {
                         float dx = torus_delta((float)x, ctx, (float)T);
                         double dv = (double)v;
                         m_old += dv;
+                        sx  += dv * (double)dx;
+                        sy  += dv * (double)dy;
+                        sxx += dv * (double)(dx * dx);
+                        sxy += dv * (double)(dx * dy);
+                        syy += dv * (double)(dy * dy);
                         cxx += dv * (double)(dx * dx - dy * dy);
                         cxy += dv * (double)(2.0f * dx * dy);
                         cr2 += dv * (double)(dx * dx + dy * dy);
@@ -2415,6 +2422,7 @@ static void org_step_flow(CflWorld *w, CflOrg *org, CflScratch *sc) {
             }
             has_m2_phi = true;
             m2_phi = phi;
+            double b0 = 0.0, b1 = 0.0, b2 = 0.0;
             for (int y = 0; y < T; y++) {
                 float dy = torus_delta((float)y, cty, (float)T);
                 int row = y * T;
@@ -2428,19 +2436,52 @@ static void org_step_flow(CflWorld *w, CflOrg *org, CflScratch *sc) {
                         float r_supp = fminf(1.0f, r2 * inv_4hs2);
                         float ang = atan2f(dy, dx);
                         q = cosf(2.0f * (ang - phi)) * r_supp;
-                        q_wsum += (double)v * (double)q;
+                        double dvq = (double)v * (double)q;
+                        b0 += dvq;
+                        b1 += dvq * (double)dx;
+                        b2 += dvq * (double)dy;
                     }
                     qbuf[idx] = q;
                 }
             }
             if (m_old > 1e-9) {
-                float q_bar = (float)(q_wsum / m_old);
+                double d00 = sxx * syy - sxy * sxy;
+                double d01 = sy  * sxy - sx  * syy;
+                double d02 = sx  * sxy - sy  * sxx;
+                double det = m_old * d00 + sx * d01 + sy * d02;
+                double c0 = b0 / m_old, cx_p = 0.0, cy_p = 0.0;
+                if (fabs(det) > 1e-12 * m_old * (sxx * syy + 1.0)) {
+                    double inv_det = 1.0 / det;
+                    double i00 = d00 * inv_det, i01 = d01 * inv_det, i02 = d02 * inv_det;
+                    double i11 = (m_old * syy - sy * sy) * inv_det;
+                    double i12 = (sy * sx - m_old * sxy) * inv_det;
+                    double i22 = (m_old * sxx - sx * sx) * inv_det;
+                    c0   = i00 * b0 + i01 * b1 + i02 * b2;
+                    cx_p = i01 * b0 + i11 * b1 + i12 * b2;
+                    cy_p = i02 * b0 + i12 * b1 + i22 * b2;
+                }
+                float max_q = 0.0f;
+                for (int y = 0; y < T; y++) {
+                    float dy = torus_delta((float)y, cty, (float)T);
+                    int row = y * T;
+                    for (int x = 0; x < T; x++) {
+                        int idx = row + x;
+                        if (a0[idx] > 0.0f) {
+                            float dx = torus_delta((float)x, ctx, (float)T);
+                            float qe = qbuf[idx] - (float)(c0 + cx_p * (double)dx + cy_p * (double)dy);
+                            qbuf[idx] = qe;
+                            float aq = fabsf(qe);
+                            if (aq > max_q) max_q = aq;
+                        }
+                    }
+                }
+                float eps_use = eps_asym;
+                if (eps_use * max_q > 0.009f) eps_use = 0.009f / max_q;
                 double m_new = 0.0;
                 for (int i = 0; i < ttot; i++) {
                     float v = a0[i];
                     if (v > 0.0f) {
-                        float fac = clampf(1.0f + eps_asym * (qbuf[i] - q_bar), 0.99f, 1.01f);
-                        float nv = v * fac;
+                        float nv = v * (1.0f + eps_use * qbuf[i]);
                         a0[i] = nv;
                         m_new += (double)nv;
                     }
@@ -2664,8 +2705,7 @@ static void org_step_flow(CflWorld *w, CflOrg *org, CflScratch *sc) {
     // 4. Precompute steric gradients (external overlap o_eff & collision col_pre both 2-pass Gaussian cushioned!)
     bool has_col = (org->has_col_pre && org->col_pre && !w->p.disable_steric);
     if (has_col) {
-        smooth_gauss3_tile(org->col_pre, sc->tmp_im);
-        smooth_gauss3_tile(sc->tmp_im, sc->smooth_col);
+        smooth_gauss3_tile(org->col_pre, sc->smooth_col);
         compute_sobel_grad(sc->smooth_col, sc->gcol_x, sc->gcol_y, T);
     }
     if (w->p.smooth_steric_field) {
@@ -2730,9 +2770,9 @@ static void org_step_flow(CflWorld *w, CflOrg *org, CflScratch *sc) {
             sc->frot_x[i] -= off_x;
             sc->frot_y[i] -= off_y;
         }
-    } else if (has_m2_phi && m_loc_tot > 175.0 * (double)hs2_m2) {
+    } else if (has_m2_phi && m_loc_tot > 185.0 * (double)hs2_m2) {
         has_rot = true;
-        float ext_amp = 0.25f * clampf(((float)(m_loc_tot / (double)hs2_m2) - 175.0f) / 50.0f, 0.0f, 1.0f);
+        float ext_amp = 0.25f * clampf(((float)(m_loc_tot / (double)hs2_m2) - 185.0f) / 50.0f, 0.0f, 1.0f);
         float cphi = cosf(m2_phi), sphi = sinf(m2_phi);
         float ctx = org->core_com_tx, cty = org->core_com_ty;
         float max_fext = 0.6f * w->p.max_rot_disp / dt;
@@ -4077,9 +4117,9 @@ static void dissolve_detached_debris(CflWorld *w, int parent_slot, int L) {
     const int T = CFL_TILE_SIZE, ttot = T * T, maskT = T - 1;
     const int N = w->p.N, maskN = N - 1;
     const int bband = 6;
-    // Hysteresis bridge cutoff when PDE mitosis is ON: low 0.03 bridge threshold ensures two
-    // lobes are genuinely separated (no neck-flicker ping-pong!), while 0.08 is used for debris.
-    const float thresh = w->p.enable_pde_mitosis ? 0.03f : 0.08f;
+    // Low 0.03 bridge threshold ensures peripheral organs (e.g. anterior EyeSpot) and outer
+    // 2-ring halos are not falsely severed while separating genuinely fissioned lobes.
+    const float thresh = 0.02f;
     static const int dx8[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
     static const int dy8[8] = {-1,-1,-1,  0, 0,  1, 1, 1};
 
@@ -4301,18 +4341,46 @@ static void dissolve_detached_debris(CflWorld *w, int parent_slot, int L) {
     }
 
     // Dissolve any remaining non-viable detached fragments conservatively to 70% Fdet + 30% H
-    bool has_other_debris = false;
+    // Trace < 1.5 wake dust specks dissolve conservatively at border without triggering organ-tear detach_steps!
+    // Co-centered concentric outer halos / proximate anterior organs (< 0.52*R from main_c COM, off border) are NOT severed debris!
+    float hs_deb = (w->p.hd_scale > 0.5f) ? w->p.hd_scale : 1.0f;
+    float co_rad = 0.80f * org->genome.R * hs_deb;
+    double bcx = 0.0, bsx = 0.0, bcy = 0.0, bsy = 0.0;
     for (int k = 0; k < n_comp; k++) {
-        if (k != main_c && comp_mass[k] > 0.0) { has_other_debris = true; break; }
+        if (comp_mass[k] <= 0.0) continue;
+        bcx += comp_cx[k]; bsx += comp_sx[k];
+        bcy += comp_cy[k]; bsy += comp_sy[k];
     }
-    if (!has_other_debris) { org->detach_steps = 0; return; }
+    double bax = atan2(bsx, bcx); if (bax < 0.0) bax += 2.0 * M_PI;
+    double bay = atan2(bsy, bcy); if (bay < 0.0) bay += 2.0 * M_PI;
+    float body_tx = (float)(bax / two_pi_T), body_ty = (float)(bay / two_pi_T);
+    bool has_real_debris = false;
+    bool has_trace_dust = false;
+    for (int k = 0; k < n_comp; k++) {
+        if (k == main_c || comp_mass[k] <= 0.0) continue;
+        if (!comp_border[k]) {
+            float dtx = torus_delta(comp_tx[k], comp_tx[main_c], (float)T);
+            float dty = torus_delta(comp_ty[k], comp_ty[main_c], (float)T);
+            float bdx = torus_delta(comp_tx[k], body_tx, (float)T);
+            float bdy = torus_delta(comp_ty[k], body_ty, (float)T);
+            if (dtx * dtx + dty * dty < co_rad * co_rad || bdx * bdx + bdy * bdy < co_rad * co_rad) {
+                comp_mass[k] = 0.0;
+                continue;
+            }
+        }
+        if (comp_mass[k] >= 1.5) has_real_debris = true;
+        else has_trace_dust = true;
+    }
+    if (!has_real_debris) org->detach_steps = 0;
+    if (!has_real_debris && !has_trace_dust) return;
 
-    org->detach_steps += L;
+    if (has_real_debris) org->detach_steps += L;
     bool dissolve_all_detached = (org->detach_steps >= 100);
 
     for (int k = 0; k < n_comp; k++) {
         if (k == main_c || comp_mass[k] <= 0.0) continue;
-        if (comp_border[k] || dissolve_all_detached) {
+        bool is_trace = (comp_mass[k] < 1.5);
+        if (comp_border[k] || (!is_trace && dissolve_all_detached) || (is_trace && comp_mass[k] < 0.8)) {
             for (int idx = 0; idx < ttot; idx++) {
                 if (labels[idx] != k) continue;
                 int tx = idx % T, ty = idx / T;
@@ -4788,7 +4856,7 @@ typedef struct {
 } CflSnapOrgV2;
 
 static void init_v3_param_defaults(CflParams *p) {
-    p->k_col = 2.20f;
+    p->k_col = 32.0f;
     p->col_a_thresh = 0.13f;
     p->col_max_frac = 0.35f;
     p->gape_floor = 0.72f;

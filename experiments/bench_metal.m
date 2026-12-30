@@ -55,14 +55,16 @@ static void setup_parity_worlds(CflWorld **out_cpu, CflWorld **out_gpu, int warm
     CflGenome g1 = cfl_founder_proto_cell();
 
     // Seed two colliding / interacting organisms (5-organ ganglion prey + 6-organ ganglion predator)
-    // plus an oversized C=1 proto-cell (M=200 > 175) exercising m=2 asymmetry + ext_amp extensile flow!
+    // plus a mature oversized C=1 proto-cell (M=230 > 185, age=T_mat) exercising m=2 asymmetry + ext_amp!
     cfl_seed_adult(wc, &g4, 96.0f,  96.0f,  0.4f, 105.0f);
     cfl_seed_adult(wc, &gp, 110.0f, 100.0f, 2.7f, 115.0f);
-    cfl_seed_adult(wc, &g1, 190.0f, 180.0f, 0.0f, 200.0f);
+    int s2c = cfl_seed_adult(wc, &g1, 190.0f, 180.0f, 0.0f, 230.0f);
+    if (s2c >= 0) wc->orgs[s2c].age = wc->p.T_mat;
 
     cfl_seed_adult(wg, &g4, 96.0f,  96.0f,  0.4f, 105.0f);
     cfl_seed_adult(wg, &gp, 110.0f, 100.0f, 2.7f, 115.0f);
-    cfl_seed_adult(wg, &g1, 190.0f, 180.0f, 0.0f, 200.0f);
+    int s2g = cfl_seed_adult(wg, &g1, 190.0f, 180.0f, 0.0f, 230.0f);
+    if (s2g >= 0) wg->orgs[s2g].age = wg->p.T_mat;
 
     for (int s = 0; s < warmup_steps; s++) {
         cfl_step(wc);

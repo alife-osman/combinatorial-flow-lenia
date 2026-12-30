@@ -47,6 +47,7 @@ struct CflMetalCfg {
     float mitosis_asym_eps;
     uint step_count;
     uint enable_pde_mitosis;
+    uint T_mat;
 };
 
 struct CflMetalKernelSpec {
@@ -150,6 +151,8 @@ struct CflMetalOrgMeta {
     float m_gang_tot;
     uint  has_m2_phi;
     float m2_phi;
+    int   age;
+    int   bud_cooldown;
 };
 
 struct CflMetalConvItem {
@@ -688,11 +691,14 @@ kernel void k_apply_m2_asym(
     uint slot [[threadgroup_position_in_grid]])
 {
     threadgroup float2 s_mold[256];
+    threadgroup float2 s_sx[256];
+    threadgroup float2 s_sy[256];
+    threadgroup float2 s_sxx[256];
+    threadgroup float2 s_sxy[256];
+    threadgroup float2 s_syy[256];
     threadgroup float2 s_cxx[256];
     threadgroup float2 s_cxy[256];
     threadgroup float2 s_cr2[256];
-    threadgroup float2 s_qw[256];
-    threadgroup float2 s_mnew[256];
 
     device CflMetalOrgMeta &m = metas[slot];
     if (!m.alive) return;
@@ -700,6 +706,7 @@ kernel void k_apply_m2_asym(
     float hs_m2 = (cfg.hd_scale > 0.5f) ? cfg.hd_scale : 1.0f;
     float hs2_m2 = hs_m2 * hs_m2;
     if (!cfg.enable_pde_mitosis || m.has_expressed_prop ||
+        m.age < (int)cfg.T_mat || m.bud_cooldown != 0 ||
         m.m_loc_tot <= 140.0f * hs2_m2 || cfg.mitosis_asym_eps <= 0.0f) {
         if (tid == 0) {
             m.has_m2_phi = 0u;
@@ -715,7 +722,9 @@ kernel void k_apply_m2_asym(
     device float *a0 = buf_A + slot * CFL_MAX_CH * ttot;
     device float *qbuf = buf_q + slot * ttot;
 
-    float2 acc_mold = float2(0.0f), acc_cxx = float2(0.0f), acc_cxy = float2(0.0f), acc_cr2 = float2(0.0f);
+    float2 acc_mold = float2(0.0f), acc_sx = float2(0.0f), acc_sy = float2(0.0f);
+    float2 acc_sxx  = float2(0.0f), acc_sxy = float2(0.0f), acc_syy = float2(0.0f);
+    float2 acc_cxx  = float2(0.0f), acc_cxy = float2(0.0f), acc_cr2 = float2(0.0f);
     for (uint idx = tid; idx < ttot; idx += tg_size) {
         float v = a0[idx];
         if (v > 0.0f) {
@@ -723,16 +732,29 @@ kernel void k_apply_m2_asym(
             float dx = torus_delta_f((float)x, ctx, (float)T);
             float dy = torus_delta_f((float)y, cty, (float)T);
             acc_mold = neumaier_add(acc_mold, v);
+            acc_sx   = neumaier_add(acc_sx,   v * dx);
+            acc_sy   = neumaier_add(acc_sy,   v * dy);
+            acc_sxx  = neumaier_add(acc_sxx,  v * (dx * dx));
+            acc_sxy  = neumaier_add(acc_sxy,  v * (dx * dy));
+            acc_syy  = neumaier_add(acc_syy,  v * (dy * dy));
             acc_cxx  = neumaier_add(acc_cxx,  v * (dx * dx - dy * dy));
             acc_cxy  = neumaier_add(acc_cxy,  v * (2.0f * dx * dy));
             acc_cr2  = neumaier_add(acc_cr2,  v * (dx * dx + dy * dy));
         }
     }
-    s_mold[tid] = acc_mold; s_cxx[tid] = acc_cxx; s_cxy[tid] = acc_cxy; s_cr2[tid] = acc_cr2;
+    s_mold[tid] = acc_mold;
+    s_sx[tid] = acc_sx;   s_sy[tid] = acc_sy;
+    s_sxx[tid] = acc_sxx; s_sxy[tid] = acc_sxy; s_syy[tid] = acc_syy;
+    s_cxx[tid] = acc_cxx; s_cxy[tid] = acc_cxy; s_cr2[tid] = acc_cr2;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint s = tg_size >> 1; s > 0; s >>= 1) {
         if (tid < s) {
             s_mold[tid] = neumaier_combine(s_mold[tid], s_mold[tid + s]);
+            s_sx[tid]   = neumaier_combine(s_sx[tid],   s_sx[tid + s]);
+            s_sy[tid]   = neumaier_combine(s_sy[tid],   s_sy[tid + s]);
+            s_sxx[tid]  = neumaier_combine(s_sxx[tid],  s_sxx[tid + s]);
+            s_sxy[tid]  = neumaier_combine(s_sxy[tid],  s_sxy[tid + s]);
+            s_syy[tid]  = neumaier_combine(s_syy[tid],  s_syy[tid + s]);
             s_cxx[tid]  = neumaier_combine(s_cxx[tid],  s_cxx[tid + s]);
             s_cxy[tid]  = neumaier_combine(s_cxy[tid],  s_cxy[tid + s]);
             s_cr2[tid]  = neumaier_combine(s_cr2[tid],  s_cr2[tid + s]);
@@ -741,9 +763,14 @@ kernel void k_apply_m2_asym(
     }
 
     float m_old = s_mold[0].x + s_mold[0].y;
-    float cxx = s_cxx[0].x + s_cxx[0].y;
-    float cxy = s_cxy[0].x + s_cxy[0].y;
-    float cr2 = s_cr2[0].x + s_cr2[0].y;
+    float sx    = s_sx[0].x   + s_sx[0].y;
+    float sy    = s_sy[0].x   + s_sy[0].y;
+    float sxx   = s_sxx[0].x  + s_sxx[0].y;
+    float sxy   = s_sxy[0].x  + s_sxy[0].y;
+    float syy   = s_syy[0].x  + s_syy[0].y;
+    float cxx   = s_cxx[0].x  + s_cxx[0].y;
+    float cxy   = s_cxy[0].x  + s_cxy[0].y;
+    float cr2   = s_cr2[0].x  + s_cr2[0].y;
     float aniso = sqrt(cxx * cxx + cxy * cxy) / (cr2 + 1e-9f);
     float phi;
     if (aniso > 0.04f) {
@@ -757,7 +784,7 @@ kernel void k_apply_m2_asym(
         m.m2_phi = phi;
     }
 
-    float2 acc_qw = float2(0.0f);
+    float2 acc_b0 = float2(0.0f), acc_b1 = float2(0.0f), acc_b2 = float2(0.0f);
     for (uint idx = tid; idx < ttot; idx += tg_size) {
         float v = a0[idx];
         float q = 0.0f;
@@ -766,41 +793,90 @@ kernel void k_apply_m2_asym(
             float dx = torus_delta_f((float)x, ctx, (float)T);
             float dy = torus_delta_f((float)y, cty, (float)T);
             float r2 = dx * dx + dy * dy;
-            float r_supp = min(1.0f, r2 * inv_4hs2);
-            float ang = atan2(dy, dx);
-            q = cos(2.0f * (ang - phi)) * r_supp;
-            acc_qw = neumaier_add(acc_qw, v * q);
+            if (r2 > 1e-12f) {
+                float r_supp = min(1.0f, r2 * inv_4hs2);
+                float ang = atan2(dy, dx);
+                q = cos(2.0f * (ang - phi)) * r_supp;
+                float vq = v * q;
+                acc_b0 = neumaier_add(acc_b0, vq);
+                acc_b1 = neumaier_add(acc_b1, vq * dx);
+                acc_b2 = neumaier_add(acc_b2, vq * dy);
+            }
         }
         qbuf[idx] = q;
     }
-    s_qw[tid] = acc_qw;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    s_cxx[tid] = acc_b0; s_cxy[tid] = acc_b1; s_cr2[tid] = acc_b2;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint s = tg_size >> 1; s > 0; s >>= 1) {
-        if (tid < s) s_qw[tid] = neumaier_combine(s_qw[tid], s_qw[tid + s]);
+        if (tid < s) {
+            s_cxx[tid] = neumaier_combine(s_cxx[tid], s_cxx[tid + s]);
+            s_cxy[tid] = neumaier_combine(s_cxy[tid], s_cxy[tid + s]);
+            s_cr2[tid] = neumaier_combine(s_cr2[tid], s_cr2[tid + s]);
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
     if (m_old > 1e-9f) {
-        float q_bar = (s_qw[0].x + s_qw[0].y) / m_old;
+        float b0 = s_cxx[0].x + s_cxx[0].y;
+        float b1 = s_cxy[0].x + s_cxy[0].y;
+        float b2 = s_cr2[0].x + s_cr2[0].y;
+
+        float d00 = sxx * syy - sxy * sxy;
+        float d01 = sy  * sxy - sx  * syy;
+        float d02 = sx  * sxy - sy  * sxx;
+        float det = m_old * d00 + sx * d01 + sy * d02;
+        float c0 = b0 / m_old, cx_p = 0.0f, cy_p = 0.0f;
+        if (fabs(det) > 1e-12f * m_old * (sxx * syy + 1.0f)) {
+            float inv_det = 1.0f / det;
+            float i00 = d00 * inv_det, i01 = d01 * inv_det, i02 = d02 * inv_det;
+            float i11 = (m_old * syy - sy * sy) * inv_det;
+            float i12 = (sy * sx - m_old * sxy) * inv_det;
+            float i22 = (m_old * sxx - sx * sx) * inv_det;
+            c0   = i00 * b0 + i01 * b1 + i02 * b2;
+            cx_p = i01 * b0 + i11 * b1 + i12 * b2;
+            cy_p = i02 * b0 + i12 * b1 + i22 * b2;
+        }
+
+        float local_max_q = 0.0f;
+        for (uint idx = tid; idx < ttot; idx += tg_size) {
+            if (a0[idx] > 0.0f) {
+                uint x = idx % T, y = idx / T;
+                float dx = torus_delta_f((float)x, ctx, (float)T);
+                float dy = torus_delta_f((float)y, cty, (float)T);
+                float qe = qbuf[idx] - (c0 + cx_p * dx + cy_p * dy);
+                qbuf[idx] = qe;
+                local_max_q = max(local_max_q, fabs(qe));
+            }
+        }
+        s_sx[tid].x = local_max_q;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint s = tg_size >> 1; s > 0; s >>= 1) {
+            if (tid < s) s_sx[tid].x = max(s_sx[tid].x, s_sx[tid + s].x);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        float max_q = s_sx[0].x;
+        float eps_use = eps_asym;
+        if (eps_use * max_q > 0.009f) eps_use = 0.009f / max_q;
+
         float2 acc_mnew = float2(0.0f);
         for (uint idx = tid; idx < ttot; idx += tg_size) {
             float v = a0[idx];
             if (v > 0.0f) {
-                float fac = clamp(1.0f + eps_asym * (qbuf[idx] - q_bar), 0.99f, 1.01f);
-                float nv = v * fac;
+                float nv = v * (1.0f + eps_use * qbuf[idx]);
                 a0[idx] = nv;
                 acc_mnew = neumaier_add(acc_mnew, nv);
             }
         }
-        s_mnew[tid] = acc_mnew;
+        s_sy[tid] = acc_mnew;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint s = tg_size >> 1; s > 0; s >>= 1) {
-            if (tid < s) s_mnew[tid] = neumaier_combine(s_mnew[tid], s_mnew[tid + s]);
+            if (tid < s) s_sy[tid] = neumaier_combine(s_sy[tid], s_sy[tid + s]);
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
-        float m_new = s_mnew[0].x + s_mnew[0].y;
+        float m_new = s_sy[0].x + s_sy[0].y;
         if (m_new > 1e-9f) {
-            float dm = (s_mold[0].x - s_mnew[0].x) + (s_mold[0].y - s_mnew[0].y);
+            float dm = (s_mold[0].x - s_sy[0].x) + (s_mold[0].y - s_sy[0].y);
             float rescale = 1.0f + dm / m_new;
             for (uint idx = tid; idx < ttot; idx += tg_size) {
                 if (a0[idx] > 0.0f) a0[idx] *= rescale;
@@ -1497,8 +1573,8 @@ kernel void k_frot_com_and_compute(
             m.frot_off_x = (s_lx[0].x + s_lx[0].y) / lm;
             m.frot_off_y = (s_ly[0].x + s_ly[0].y) / lm;
         }
-    } else if (m.has_m2_phi != 0u && m.m_loc_tot > 175.0f * hs2_m2) {
-        float ext_amp = 0.25f * clamp(((m.m_loc_tot / hs2_m2) - 175.0f) / 50.0f, 0.0f, 1.0f);
+    } else if (m.has_m2_phi != 0u && m.m_loc_tot > 185.0f * hs2_m2) {
+        float ext_amp = 0.25f * clamp(((m.m_loc_tot / hs2_m2) - 185.0f) / 50.0f, 0.0f, 1.0f);
         float cphi = cos(m.m2_phi), sphi = sin(m.m2_phi);
         float ctx = m.core_com_tx, cty = m.core_com_ty;
         float max_fext = 0.6f * cfg.max_rot_disp / cfg.dt;

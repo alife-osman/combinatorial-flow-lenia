@@ -147,6 +147,7 @@ struct CflCudaCfg {
     int32_t bleach_dur;
     float bleach_mult;
     int32_t n_wisps;
+    uint32_t T_mat;
 };
 
 struct CflCudaKernelSpec {
@@ -911,9 +912,11 @@ __global__ void k_apply_m2_asym(
     float * __restrict__ buf_A,
     float * __restrict__ buf_q_tmp)
 {
-    __shared__ double s_d0[256], s_d1[256], s_d2[256], s_d3[256];
+    __shared__ double s_m[9][256];
+    __shared__ float s_maxq[256];
     __shared__ float s_phi;
-    __shared__ float s_qbar;
+    __shared__ float s_c0, s_cxp, s_cyp;
+    __shared__ float s_eps_use;
     __shared__ float s_rescale;
     __shared__ int s_active;
 
@@ -926,9 +929,13 @@ __global__ void k_apply_m2_asym(
 
     const float hs_m2 = (cfg.hd_scale > 0.5f) ? cfg.hd_scale : 1.0f;
     const float hs2_m2 = hs_m2 * hs_m2;
-    if (!cfg.enable_pde_mitosis || m.has_expressed_prop || m.m_loc_tot <= 140.0f * hs2_m2 ||
-        cfg.mitosis_asym_eps <= 0.0f) {
-        if (tid == 0) m.has_m2_phi = 0u;
+    if (!cfg.enable_pde_mitosis || m.has_expressed_prop ||
+        m.age < (int32_t)cfg.T_mat || m.bud_cooldown != 0 ||
+        m.m_loc_tot <= 140.0f * hs2_m2 || cfg.mitosis_asym_eps <= 0.0f) {
+        if (tid == 0) {
+            m.has_m2_phi = 0u;
+            m.m2_phi = 0.0f;
+        }
         return;
     }
 
@@ -939,7 +946,8 @@ __global__ void k_apply_m2_asym(
     float *a0 = buf_A + (size_t)slot * CFL_MAX_CH * ttot;
     float *qbuf = buf_q_tmp + (size_t)slot * ttot;
 
-    double lm_old = 0.0, lcxx = 0.0, lcxy = 0.0, lcr2 = 0.0;
+    double lm_old = 0.0, lsx = 0.0, lsy = 0.0, lsxx = 0.0, lsxy = 0.0, lsyy = 0.0;
+    double lcxx = 0.0, lcxy = 0.0, lcr2 = 0.0;
     for (uint32_t idx = tid; idx < ttot; idx += tg_size) {
         float v = a0[idx];
         if (v > 0.0f) {
@@ -949,27 +957,31 @@ __global__ void k_apply_m2_asym(
             float dy = c_torus_delta(y, cty, (float)T);
             double dv = (double)v;
             lm_old += dv;
+            lsx  += dv * (double)dx;
+            lsy  += dv * (double)dy;
+            lsxx += dv * (double)(dx * dx);
+            lsxy += dv * (double)(dx * dy);
+            lsyy += dv * (double)(dy * dy);
             lcxx += dv * (double)(dx * dx - dy * dy);
             lcxy += dv * (double)(2.0f * dx * dy);
             lcr2 += dv * (double)(dx * dx + dy * dy);
         }
     }
-    s_d0[tid] = lm_old; s_d1[tid] = lcxx; s_d2[tid] = lcxy; s_d3[tid] = lcr2;
+    s_m[0][tid] = lm_old; s_m[1][tid] = lsx;  s_m[2][tid] = lsy;
+    s_m[3][tid] = lsxx;   s_m[4][tid] = lsxy; s_m[5][tid] = lsyy;
+    s_m[6][tid] = lcxx;   s_m[7][tid] = lcxy; s_m[8][tid] = lcr2;
     __syncthreads();
     for (uint32_t s = tg_size >> 1; s > 0; s >>= 1) {
         if (tid < s) {
-            s_d0[tid] += s_d0[tid + s];
-            s_d1[tid] += s_d1[tid + s];
-            s_d2[tid] += s_d2[tid + s];
-            s_d3[tid] += s_d3[tid + s];
+            for (int k = 0; k < 9; k++) s_m[k][tid] += s_m[k][tid + s];
         }
         __syncthreads();
     }
 
     if (tid == 0) {
-        double m_old = s_d0[0];
+        double m_old = s_m[0][0];
         if (m_old > 1e-9) {
-            double cxx = s_d1[0], cxy = s_d2[0], cr2 = s_d3[0];
+            double cxx = s_m[6][0], cxy = s_m[7][0], cr2 = s_m[8][0];
             double aniso = sqrt(cxx * cxx + cxy * cxy) / (cr2 + 1e-9);
             float phi;
             if (aniso > 0.04) {
@@ -984,6 +996,7 @@ __global__ void k_apply_m2_asym(
             s_active = 1;
         } else {
             m.has_m2_phi = 0u;
+            m.m2_phi = 0.0f;
             s_active = 0;
         }
     }
@@ -991,7 +1004,7 @@ __global__ void k_apply_m2_asym(
     if (!s_active) return;
 
     const float phi = s_phi;
-    double lq_wsum = 0.0;
+    double lb0 = 0.0, lb1 = 0.0, lb2 = 0.0;
     for (uint32_t idx = tid; idx < ttot; idx += tg_size) {
         float v = a0[idx];
         float q = 0.0f;
@@ -1001,43 +1014,100 @@ __global__ void k_apply_m2_asym(
             float dx = c_torus_delta(x, ctx, (float)T);
             float dy = c_torus_delta(y, cty, (float)T);
             float r2 = dx * dx + dy * dy;
-            float r_supp = fminf(1.0f, r2 * inv_4hs2);
-            float ang = atan2f(dy, dx);
-            q = cosf(2.0f * (ang - phi)) * r_supp;
-            lq_wsum += (double)v * (double)q;
+            if (r2 > 1e-12f) {
+                float r_supp = fminf(1.0f, r2 * inv_4hs2);
+                float ang = atan2f(dy, dx);
+                q = cosf(2.0f * (ang - phi)) * r_supp;
+                double dvq = (double)v * (double)q;
+                lb0 += dvq;
+                lb1 += dvq * (double)dx;
+                lb2 += dvq * (double)dy;
+            }
         }
         qbuf[idx] = q;
     }
-    s_d1[tid] = lq_wsum;
+    s_m[6][tid] = lb0; s_m[7][tid] = lb1; s_m[8][tid] = lb2;
     __syncthreads();
     for (uint32_t s = tg_size >> 1; s > 0; s >>= 1) {
-        if (tid < s) s_d1[tid] += s_d1[tid + s];
+        if (tid < s) {
+            s_m[6][tid] += s_m[6][tid + s];
+            s_m[7][tid] += s_m[7][tid + s];
+            s_m[8][tid] += s_m[8][tid + s];
+        }
         __syncthreads();
     }
     if (tid == 0) {
-        s_qbar = (float)(s_d1[0] / s_d0[0]);
+        double m_old = s_m[0][0];
+        double sx = s_m[1][0], sy = s_m[2][0];
+        double sxx = s_m[3][0], sxy = s_m[4][0], syy = s_m[5][0];
+        double b0 = s_m[6][0], b1 = s_m[7][0], b2 = s_m[8][0];
+
+        double d00 = sxx * syy - sxy * sxy;
+        double d01 = sy  * sxy - sx  * syy;
+        double d02 = sx  * sxy - sy  * sxx;
+        double det = m_old * d00 + sx * d01 + sy * d02;
+        double c0 = b0 / m_old, cx_p = 0.0, cy_p = 0.0;
+        if (fabs(det) > 1e-12 * m_old * (sxx * syy + 1.0)) {
+            double inv_det = 1.0 / det;
+            double i00 = d00 * inv_det, i01 = d01 * inv_det, i02 = d02 * inv_det;
+            double i11 = (m_old * syy - sy * sy) * inv_det;
+            double i12 = (sy * sx - m_old * sxy) * inv_det;
+            double i22 = (m_old * sxx - sx * sx) * inv_det;
+            c0   = i00 * b0 + i01 * b1 + i02 * b2;
+            cx_p = i01 * b0 + i11 * b1 + i12 * b2;
+            cy_p = i02 * b0 + i12 * b1 + i22 * b2;
+        }
+        s_c0  = (float)c0;
+        s_cxp = (float)cx_p;
+        s_cyp = (float)cy_p;
     }
     __syncthreads();
 
-    const float q_bar = s_qbar;
+    const float c0_f = s_c0, cxp_f = s_cxp, cyp_f = s_cyp;
+    float local_max_q = 0.0f;
+    for (uint32_t idx = tid; idx < ttot; idx += tg_size) {
+        if (a0[idx] > 0.0f) {
+            float x = (float)(idx % T);
+            float y = (float)(idx / T);
+            float dx = c_torus_delta(x, ctx, (float)T);
+            float dy = c_torus_delta(y, cty, (float)T);
+            float qe = qbuf[idx] - (c0_f + cxp_f * dx + cyp_f * dy);
+            qbuf[idx] = qe;
+            local_max_q = fmaxf(local_max_q, fabsf(qe));
+        }
+    }
+    s_maxq[tid] = local_max_q;
+    __syncthreads();
+    for (uint32_t s = tg_size >> 1; s > 0; s >>= 1) {
+        if (tid < s) s_maxq[tid] = fmaxf(s_maxq[tid], s_maxq[tid + s]);
+        __syncthreads();
+    }
+    if (tid == 0) {
+        float max_q = s_maxq[0];
+        float eps_use = eps_asym;
+        if (eps_use * max_q > 0.009f) eps_use = 0.009f / max_q;
+        s_eps_use = eps_use;
+    }
+    __syncthreads();
+
+    const float eps_use = s_eps_use;
     double lm_new = 0.0;
     for (uint32_t idx = tid; idx < ttot; idx += tg_size) {
         float v = a0[idx];
         if (v > 0.0f) {
-            float fac = c_clampf(1.0f + eps_asym * (qbuf[idx] - q_bar), 0.99f, 1.01f);
-            float nv = v * fac;
+            float nv = v * (1.0f + eps_use * qbuf[idx]);
             a0[idx] = nv;
             lm_new += (double)nv;
         }
     }
-    s_d2[tid] = lm_new;
+    s_m[1][tid] = lm_new;
     __syncthreads();
     for (uint32_t s = tg_size >> 1; s > 0; s >>= 1) {
-        if (tid < s) s_d2[tid] += s_d2[tid + s];
+        if (tid < s) s_m[1][tid] += s_m[1][tid + s];
         __syncthreads();
     }
     if (tid == 0) {
-        s_rescale = (s_d2[0] > 1e-9) ? (float)(s_d0[0] / s_d2[0]) : 1.0f;
+        s_rescale = (s_m[1][0] > 1e-9) ? (float)(s_m[0][0] / s_m[1][0]) : 1.0f;
     }
     __syncthreads();
 
@@ -1646,7 +1716,7 @@ __global__ void k_frot_com_and_compute(
     const float hs2_m2 = hs_m2 * hs_m2;
     const float u_turn = m.has_expressed_prop ? m.nn_out1 : 0.0f;
     const bool do_rot = (m.has_expressed_prop && fabsf(u_turn) > 1e-5f && m.m_loc_tot > 1e-6f);
-    const bool do_ext = (!do_rot && m.has_m2_phi && m.m_loc_tot > 175.0f * hs2_m2);
+    const bool do_ext = (!do_rot && m.has_m2_phi && m.m_loc_tot > 185.0f * hs2_m2);
 
     if (!do_rot && !do_ext) {
         if (tid == 0) m.has_rot = 0u;
@@ -1720,7 +1790,7 @@ __global__ void k_frot_com_and_compute(
         }
     } else {
         /* m=2 extensile flow (pure C=1 PDE cleavage) */
-        float ext_amp = 0.25f * c_clampf(((m.m_loc_tot / hs2_m2) - 175.0f) / 50.0f, 0.0f, 1.0f);
+        float ext_amp = 0.25f * c_clampf(((m.m_loc_tot / hs2_m2) - 185.0f) / 50.0f, 0.0f, 1.0f);
         float cphi = cosf(m.m2_phi), sphi = sinf(m.m2_phi);
         float ctx = m.core_com_tx, cty = m.core_com_ty;
         float max_fext = 0.6f * cfg.max_rot_disp / cfg.dt;
@@ -4430,6 +4500,7 @@ static void sync_cuda_cfg(CflCudaCtx *ctx, const CflWorld *w) {
     c->bleach_dur = w->p.bleach_dur;
     c->bleach_mult = w->p.bleach_mult;
     c->n_wisps = w->n_wisps;
+    c->T_mat = (uint32_t)w->p.T_mat;
 }
 
 CflCudaCtx *cfl_cuda_create(const CflWorld *w, int *out_err) {
@@ -5211,11 +5282,9 @@ static int cuda_dispatch_pass_a_core(CflCudaCtx *ctx, uint32_t active_span, uint
     CUDA_CHECK(cudaGetLastError());
 
     if (cnt.any_nbrs) {
-        k_smooth_gauss3_pass1<<<dim3(g2d, g2d, active_span), tg_2d>>>(
-            ctx->d_cfg, ctx->d_metas, ctx->d_col_pre, o_tmp_buf);
-        CUDA_CHECK(cudaGetLastError());
+        /* 1-pass 3x3 Gaussian cushion on col_pre matching CPU smooth_gauss3_tile(org->col_pre, sc->smooth_col) */
         k_smooth_gauss3_pass2_col<<<dim3(g2d, g2d, active_span), tg_2d>>>(
-            ctx->d_cfg, ctx->d_metas, o_tmp_buf, ctx->d_smooth_col);
+            ctx->d_cfg, ctx->d_metas, ctx->d_col_pre, ctx->d_smooth_col);
         CUDA_CHECK(cudaGetLastError());
         k_sobel_col<<<dim3(g2d, g2d, active_span), tg_2d>>>(
             ctx->d_cfg, ctx->d_metas, ctx->d_smooth_col, ctx->d_gcol);
@@ -5896,8 +5965,9 @@ static int mode_evolve(int N, int steps, int target_steps, unsigned int seed, in
                        const char *ckpt_dir, const char *resume_dir, int ckpt_interval_sec,
                        const char *tl_prefix, int tl_stride, int tl_res,
                        const char *save_out) {
-    if (ckpt_dir && cfl_ckpt_is_done(ckpt_dir)) {
-        printf("[cfl_cuda] DONE marker already present in %s; exiting 0 cleanly.\n", ckpt_dir);
+    const char *done_dir = ckpt_dir ? ckpt_dir : resume_dir;
+    if (done_dir && cfl_ckpt_is_done(done_dir)) {
+        printf("[cfl_cuda] DONE marker already present in %s; exiting 0 cleanly.\n", done_dir);
         return 0;
     }
 
