@@ -1,15 +1,16 @@
 #!/bin/bash
 #SBATCH --job-name=cfl_v3
-#SBATCH --partition=ada
+#SBATCH --partition=ampere
 #SBATCH --account=ad:beamphysics
-## Alternative preemptable QOS (uncomment both lines below and comment ad:beamphysics above):
+## Alternative preemptable Ada GPU (uncomment lines below and comment ampere/ad:beamphysics above):
+##SBATCH --partition=ada
 ##SBATCH --account=ad:default
 ##SBATCH --qos=preemptable
+##SBATCH --exclude=sdfada004,sdfada011,sdfada013,sdfada017
 #SBATCH --gpus=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --time=24:00:00
-#SBATCH --exclude=sdfada004,sdfada011,sdfada013,sdfada017
 #SBATCH --signal=B:USR1@120
 #SBATCH --open-mode=append
 #SBATCH --output=/sdf/scratch/users/a/aosman/cfl_runs/%x_%j.log

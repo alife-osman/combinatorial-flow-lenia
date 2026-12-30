@@ -55,7 +55,8 @@ ifeq ($(origin CC),default)
   CC := gcc
 endif
 NVCC ?= nvcc
-NVCC_ARCH ?=
+# Fatbinary covering SLAC S3DF Ampere (A100 sm_80) and Ada (L40S/RTX sm_89)
+NVCC_ARCH ?= -gencode arch=compute_80,code=sm_80 -gencode arch=compute_89,code=sm_89
 CFLAGS := -O3 -std=c11 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -DCFL_NO_ACCELERATE -Isrc
 HAS_NVCC := $(shell which $(NVCC) 2>/dev/null)
 
