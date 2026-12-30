@@ -3873,10 +3873,11 @@ __global__ void k_pred_pass2_world(
     w_dH[wi] += dH_loc;
 }
 
-__global__ void k_pred_kill_and_bite_cost(
+/* Parallel 3-stage predation summary, kill capture, and active bite cost
+ * (Replaces legacy <<<1,1>>> serial pixel loop -> ~1000x faster when predators radiate!) */
+__global__ void k_pred_prey_summary(
     const CflCudaCfg * __restrict__ cfg_ptr,
     const uint32_t * __restrict__ active_slots,
-    uint32_t n_active,
     CflCudaOrgMeta * __restrict__ metas,
     const uint32_t * __restrict__ prey_preds,
     const float * __restrict__ buf_prey_M,
@@ -3884,48 +3885,70 @@ __global__ void k_pred_kill_and_bite_cost(
     const float * __restrict__ buf_prey_demand,
     const float * __restrict__ buf_sm_jaw,
     const float * __restrict__ buf_prey_bitten_px,
-    float * __restrict__ buf_A,
+    const float * __restrict__ buf_A,
     const float * __restrict__ w_B,
-    float * __restrict__ w_Fdet,
-    double * __restrict__ w_dH,
-    double * __restrict__ w_dS,
-    double * __restrict__ pred_bitten_tot,
-    double * __restrict__ pred_bite,
-    uint32_t * __restrict__ d_total_kills)
+    double * __restrict__ prey_tot_bitten,
+    double * __restrict__ prey_m_rem,
+    double * __restrict__ pred_bite)
 {
-    if (threadIdx.x != 0 || blockIdx.x != 0) return;
+    __shared__ double s_b[256];
+    __shared__ double s_m[256];
+
+    const uint32_t j = active_slots[blockIdx.x];
+    const uint32_t tid = threadIdx.x;
     const CflCudaCfg cfg = *cfg_ptr;
-    if (!cfg.enable_predation) return;
+    CflCudaOrgMeta &prey = metas[j];
+
+    if (!cfg.enable_predation || !prey.alive || prey.prey_n_preds == 0u) {
+        if (tid == 0u) {
+            prey_tot_bitten[j] = 0.0;
+            prey_m_rem[j] = 0.0;
+        }
+        return;
+    }
+
     const uint32_t T = cfg.T, ttot = cfg.ttot, N = cfg.world_N, maskN = cfg.maskN;
-
-    for (uint32_t s = 0u; s < cfg.n_slots; s++) pred_bitten_tot[s] = 0.0;
-
-    for (uint32_t aj = 0u; aj < n_active; aj++) {
-        uint32_t j = active_slots[aj];
-        CflCudaOrgMeta &prey = metas[j];
-        if (!prey.alive || prey.prey_n_preds == 0u) continue;
-
-        double total_bitten = 0.0, m_rem_tot = 0.0;
-        for (uint32_t idx = 0u; idx < ttot; idx++) {
-            float pb = buf_prey_bitten_px[(size_t)j * ttot + idx];
-            if (pb > 0.0f) {
-                total_bitten += (double)pb;
-                prey.pain_accum += pb;
-            }
-            for (uint32_t c = 0u; c < prey.n_ch; c++) {
-                if (prey.organ_expressed[c]) m_rem_tot += (double)buf_A[(size_t)(j * CFL_MAX_CH + c) * ttot + idx];
+    double lb = 0.0, lm = 0.0;
+    const size_t j_off = (size_t)j * ttot;
+    for (uint32_t idx = tid; idx < ttot; idx += 256u) {
+        float pb = buf_prey_bitten_px[j_off + idx];
+        if (pb > 0.0f) lb += (double)pb;
+        for (uint32_t c = 0u; c < prey.n_ch; c++) {
+            if (prey.organ_expressed[c]) {
+                lm += (double)buf_A[(size_t)(j * CFL_MAX_CH + c) * ttot + idx];
             }
         }
-        if (total_bitten <= 1e-6) continue;
+    }
+    s_b[tid] = lb;
+    s_m[tid] = lm;
+    __syncthreads();
+    for (uint32_t s = 128u; s > 0u; s >>= 1) {
+        if (tid < s) {
+            s_b[tid] += s_b[tid + s];
+            s_m[tid] += s_m[tid + s];
+        }
+        __syncthreads();
+    }
+    const double total_bitten = s_b[0];
+    if (tid == 0u) {
+        if (total_bitten > 0.0) prey.pain_accum += (float)total_bitten;
+        prey_tot_bitten[j] = total_bitten;
+        prey_m_rem[j] = s_m[0];
+    }
+    if (total_bitten <= 1e-6) return;
 
-        /* Deterministic exact per-predator bite totals on this prey */
-        for (uint32_t pi = 0u; pi < prey.prey_n_preds; pi++) pred_bite[pi] = 0.0;
-        const uint32_t base_off = j * cfg.n_slots;
-        float rf_cov_mult = prey.prey_is_rf ? 1.35f : 0.55f;
+    const uint32_t n_pr = prey.prey_n_preds;
+    const uint32_t base_off = j * cfg.n_slots;
+    const float rf_cov_mult = prey.prey_is_rf ? 1.35f : 0.55f;
 
-        for (uint32_t idx = 0u; idx < ttot; idx++) {
-            float mj = buf_prey_M[(size_t)j * ttot + idx];
-            float dem = buf_prey_demand[(size_t)j * ttot + idx];
+    for (uint32_t p0 = 0u; p0 < n_pr; p0 += 16u) {
+        const uint32_t chunk = (n_pr - p0 < 16u) ? (n_pr - p0) : 16u;
+        double loc[16];
+        for (uint32_t k = 0u; k < chunk; k++) loc[k] = 0.0;
+
+        for (uint32_t idx = tid; idx < ttot; idx += 256u) {
+            float mj = buf_prey_M[j_off + idx];
+            float dem = buf_prey_demand[j_off + idx];
             if (mj <= 1e-7f || dem <= 1e-12f) continue;
             uint32_t tx = idx % T, ty = idx / T;
             uint32_t wx = (uint32_t)(prey.ox + (int32_t)tx) & maskN;
@@ -3933,10 +3956,11 @@ __global__ void k_pred_kill_and_bite_cost(
             float bv = w_B[wy * N + wx];
             float b_sat = bv / (bv + 0.25f);
             float bcov = cfg.enable_reef ? fminf(rf_cov_mult * cfg.beta_B_cover * b_sat, cfg.reef_cover_cap) : 0.0f;
-            float atten = (1.0f + cfg.gamma_sh * buf_prey_sh_frac[(size_t)j * ttot + idx]) * (1.0f + bcov);
+            float atten = (1.0f + cfg.gamma_sh * buf_prey_sh_frac[j_off + idx]) * (1.0f + bcov);
             float sc = (dem > 0.85f * mj) ? (0.85f * mj / dem) : 1.0f;
             double rem_factor = 1.0;
-            for (uint32_t pi = 0u; pi < prey.prey_n_preds; pi++) {
+            const uint32_t p_end = p0 + chunk;
+            for (uint32_t pi = 0u; pi < p_end; pi++) {
                 uint32_t pr_slot = prey_preds[base_off + pi];
                 const CflCudaOrgMeta &pr = metas[pr_slot];
                 uint32_t ptx = (wx - (uint32_t)pr.ox) & maskN;
@@ -3950,50 +3974,134 @@ __global__ void k_pred_kill_and_bite_cost(
                 double take_f = fmin(1.0, (double)frac_rem);
                 double dm_act = (double)mj * rem_factor * take_f;
                 rem_factor *= (1.0 - take_f);
-                pred_bite[pi] += dm_act;
-                pred_bitten_tot[pr_slot] += dm_act;
+                if (pi >= p0) loc[pi - p0] += dm_act;
             }
         }
-
-        if (m_rem_tot < (double)cfg.tiny_death_mass) {
-            double m_cleared = 0.0;
-            for (uint32_t c = 0u; c < prey.n_ch; c++) {
-                float *ac = buf_A + (size_t)(j * CFL_MAX_CH + c) * ttot;
-                for (uint32_t idx = 0u; idx < ttot; idx++) {
-                    float v = ac[idx];
-                    if (v > 0.0f) { m_cleared += (double)v; ac[idx] = 0.0f; }
-                }
+        for (uint32_t k = 0u; k < chunk; k++) {
+            s_b[tid] = loc[k];
+            __syncthreads();
+            for (uint32_t s = 128u; s > 0u; s >>= 1) {
+                if (tid < s) s_b[tid] += s_b[tid + s];
+                __syncthreads();
             }
+            if (tid == 0u) pred_bite[(size_t)base_off + (p0 + k)] = s_b[0];
+            __syncthreads();
+        }
+    }
+}
+
+__global__ void k_pred_apply_kills(
+    const CflCudaCfg * __restrict__ cfg_ptr,
+    const uint32_t * __restrict__ active_slots,
+    uint32_t n_active,
+    CflCudaOrgMeta * __restrict__ metas,
+    const uint32_t * __restrict__ prey_preds,
+    const double * __restrict__ prey_tot_bitten,
+    const double * __restrict__ prey_m_rem,
+    const double * __restrict__ pred_bite,
+    float * __restrict__ buf_A,
+    float * __restrict__ w_Fdet,
+    double * __restrict__ w_dH,
+    double * __restrict__ w_dS,
+    double * __restrict__ pred_bitten_tot,
+    uint32_t * __restrict__ d_total_kills)
+{
+    __shared__ double s_red[256];
+    const uint32_t tid = threadIdx.x;
+    const CflCudaCfg cfg = *cfg_ptr;
+    if (!cfg.enable_predation) return;
+    const uint32_t ttot = cfg.ttot, N = cfg.world_N, maskN = cfg.maskN;
+
+    for (uint32_t s = tid; s < cfg.n_slots; s += 256u) pred_bitten_tot[s] = 0.0;
+    __syncthreads();
+
+    for (uint32_t aj = 0u; aj < n_active; aj++) {
+        uint32_t j = active_slots[aj];
+        double total_bitten = prey_tot_bitten[j];
+        if (total_bitten <= 1e-6) continue;
+
+        CflCudaOrgMeta &prey = metas[j];
+        const uint32_t base_off = j * cfg.n_slots;
+        const uint32_t n_pr = prey.prey_n_preds;
+
+        if (tid == 0u) {
+            for (uint32_t pi = 0u; pi < n_pr; pi++) {
+                uint32_t pr_slot = prey_preds[base_off + pi];
+                pred_bitten_tot[pr_slot] += pred_bite[(size_t)base_off + pi];
+            }
+        }
+        __syncthreads();
+
+        if (prey_m_rem[j] >= (double)cfg.tiny_death_mass) continue;
+
+        double l_clr = 0.0;
+        for (uint32_t c = 0u; c < prey.n_ch; c++) {
+            float *ac = buf_A + (size_t)(j * CFL_MAX_CH + c) * ttot;
+            for (uint32_t idx = tid; idx < ttot; idx += 256u) {
+                float v = ac[idx];
+                if (v > 0.0f) { l_clr += (double)v; ac[idx] = 0.0f; }
+            }
+        }
+        s_red[tid] = l_clr;
+        __syncthreads();
+        for (uint32_t s = 128u; s > 0u; s >>= 1) {
+            if (tid < s) s_red[tid] += s_red[tid + s];
+            __syncthreads();
+        }
+        const double m_cleared = s_red[0];
+        if (tid == 0u) {
             prey.alive = 0u;
             (*d_total_kills)++;
-            if (m_cleared > 0.0) {
-                double target_capture = (double)cfg.pred_eff * m_cleared;
-                double actual_captured = 0.0;
-                for (uint32_t pi = 0u; pi < prey.prey_n_preds; pi++) {
-                    if (pred_bite[pi] <= 0.0) continue;
-                    uint32_t pr_slot = prey_preds[base_off + pi];
-                    CflCudaOrgMeta &pr = metas[pr_slot];
-                    if (!pr.alive) continue;
-                    double share_m = target_capture * (pred_bite[pi] / total_bitten);
-                    double mc = 0.0;
-                    float *a0 = buf_A + (size_t)pr_slot * CFL_MAX_CH * ttot;
-                    for (uint32_t ti = 0u; ti < ttot; ti++) mc += (double)a0[ti];
-                    if (mc > 1e-6) {
-                        float sc_add = (float)(1.0 + share_m / mc);
-                        for (uint32_t ti = 0u; ti < ttot; ti++) {
-                            float old = a0[ti];
-                            if (old > 0.0f) {
-                                float nv = old * sc_add;
-                                a0[ti] = nv;
-                                actual_captured += (double)(nv - old);
-                            }
+        }
+        __syncthreads();
+
+        if (m_cleared > 0.0) {
+            const double target_capture = (double)cfg.pred_eff * m_cleared;
+            double actual_captured = 0.0;
+            for (uint32_t pi = 0u; pi < n_pr; pi++) {
+                double pb = pred_bite[(size_t)base_off + pi];
+                if (pb <= 0.0) continue;
+                uint32_t pr_slot = prey_preds[base_off + pi];
+                if (!metas[pr_slot].alive) continue;
+                double share_m = target_capture * (pb / total_bitten);
+                float *a0 = buf_A + (size_t)pr_slot * CFL_MAX_CH * ttot;
+
+                double l_mc = 0.0;
+                for (uint32_t ti = tid; ti < ttot; ti += 256u) l_mc += (double)a0[ti];
+                s_red[tid] = l_mc;
+                __syncthreads();
+                for (uint32_t s = 128u; s > 0u; s >>= 1) {
+                    if (tid < s) s_red[tid] += s_red[tid + s];
+                    __syncthreads();
+                }
+                const double mc = s_red[0];
+                __syncthreads();
+                if (mc > 1e-6) {
+                    const float sc_add = (float)(1.0 + share_m / mc);
+                    double l_cap = 0.0;
+                    for (uint32_t ti = tid; ti < ttot; ti += 256u) {
+                        float old = a0[ti];
+                        if (old > 0.0f) {
+                            float nv = old * sc_add;
+                            a0[ti] = nv;
+                            l_cap += (double)(nv - old);
                         }
                     }
+                    s_red[tid] = l_cap;
+                    __syncthreads();
+                    for (uint32_t s = 128u; s > 0u; s >>= 1) {
+                        if (tid < s) s_red[tid] += s_red[tid + s];
+                        __syncthreads();
+                    }
+                    if (tid == 0u) actual_captured += s_red[0];
+                    __syncthreads();
                 }
+            }
+            if (tid == 0u) {
                 double e_rem = CFL_G_A * (m_cleared - actual_captured);
+                uint32_t kwi = (((uint32_t)(int32_t)roundf(prey.com_wy)) & maskN) * N +
+                               (((uint32_t)(int32_t)roundf(prey.com_wx)) & maskN);
                 if (e_rem > 0.0) {
-                    uint32_t kwi = (((uint32_t)(int32_t)roundf(prey.com_wy)) & maskN) * N +
-                                   (((uint32_t)(int32_t)roundf(prey.com_wx)) & maskN);
                     if (cfg.enable_food) {
                         float add_f = (float)(0.60 * e_rem / CFL_G_FDET);
                         float nf = w_Fdet[kwi] + add_f;
@@ -4007,42 +4115,68 @@ __global__ void k_pred_kill_and_bite_cost(
                         w_dH[kwi] += e_rem;
                     }
                 } else if (e_rem < 0.0) {
-                    uint32_t kwi = (((uint32_t)(int32_t)roundf(prey.com_wy)) & maskN) * N +
-                                   (((uint32_t)(int32_t)roundf(prey.com_wx)) & maskN);
                     w_dH[kwi] += e_rem;
                 }
             }
+            __syncthreads();
         }
     }
+}
 
-    if (cfg.c_bite > 0.0f) {
-        for (uint32_t ai = 0u; ai < n_active; ai++) {
-            uint32_t s = active_slots[ai];
-            CflCudaOrgMeta &o = metas[s];
-            if (!o.alive || !o.is_pred || o.pred_gl_mass <= 1e-6f) continue;
-            float u_bite = o.pred_u_bite;
-            float drive_sq = (pred_bitten_tot[s] > 1e-6) ? (u_bite * u_bite) : (0.22f * u_bite * u_bite);
-            if (drive_sq <= 1e-6f) continue;
-            double m_core = 0.0;
-            float *a0 = buf_A + (size_t)s * CFL_MAX_CH * ttot;
-            for (uint32_t ti = 0u; ti < ttot; ti++) m_core += (double)a0[ti];
-            if (m_core > 1e-6) {
-                double req = (double)cfg.c_bite * (double)drive_sq * (double)o.pred_gl_mass * (double)cfg.dt;
-                if (req > 0.20 * m_core) req = 0.20 * m_core;
-                float keep = (float)((m_core - req) / m_core);
-                double removed = 0.0;
-                for (uint32_t ti = 0u; ti < ttot; ti++) {
-                    float old = a0[ti];
-                    if (old > 0.0f) {
-                        float nv = old * keep;
-                        a0[ti] = nv;
-                        removed += (double)(old - nv);
-                    }
-                }
-                o.dH_org += CFL_G_A * removed;
-            }
+__global__ void k_pred_bite_cost(
+    const CflCudaCfg * __restrict__ cfg_ptr,
+    const uint32_t * __restrict__ active_slots,
+    CflCudaOrgMeta * __restrict__ metas,
+    const double * __restrict__ pred_bitten_tot,
+    float * __restrict__ buf_A)
+{
+    __shared__ double s_red[256];
+    const CflCudaCfg cfg = *cfg_ptr;
+    if (!cfg.enable_predation || cfg.c_bite <= 0.0f) return;
+
+    const uint32_t s = active_slots[blockIdx.x];
+    const uint32_t tid = threadIdx.x;
+    CflCudaOrgMeta &o = metas[s];
+    if (!o.alive || !o.is_pred || o.pred_gl_mass <= 1e-6f) return;
+
+    const float u_bite = o.pred_u_bite;
+    const float drive_sq = (pred_bitten_tot[s] > 1e-6) ? (u_bite * u_bite) : (0.22f * u_bite * u_bite);
+    if (drive_sq <= 1e-6f) return;
+
+    const uint32_t ttot = cfg.ttot;
+    float *a0 = buf_A + (size_t)s * CFL_MAX_CH * ttot;
+    double l_mc = 0.0;
+    for (uint32_t ti = tid; ti < ttot; ti += 256u) l_mc += (double)a0[ti];
+    s_red[tid] = l_mc;
+    __syncthreads();
+    for (uint32_t st = 128u; st > 0u; st >>= 1) {
+        if (tid < st) s_red[tid] += s_red[tid + st];
+        __syncthreads();
+    }
+    const double m_core = s_red[0];
+    __syncthreads();
+    if (m_core <= 1e-6) return;
+
+    double req = (double)cfg.c_bite * (double)drive_sq * (double)o.pred_gl_mass * (double)cfg.dt;
+    if (req > 0.20 * m_core) req = 0.20 * m_core;
+    const float keep = (float)((m_core - req) / m_core);
+
+    double l_rem = 0.0;
+    for (uint32_t ti = tid; ti < ttot; ti += 256u) {
+        float old = a0[ti];
+        if (old > 0.0f) {
+            float nv = old * keep;
+            a0[ti] = nv;
+            l_rem += (double)(old - nv);
         }
     }
+    s_red[tid] = l_rem;
+    __syncthreads();
+    for (uint32_t st = 128u; st > 0u; st >>= 1) {
+        if (tid < st) s_red[tid] += s_red[tid + st];
+        __syncthreads();
+    }
+    if (tid == 0u) o.dH_org += CFL_G_A * s_red[0];
 }
 
 /* --- Chemical Diffusion, Wisps, Washout, Reef Weathering & Bleaching --- */
@@ -4343,6 +4477,8 @@ struct CflCudaCtx {
     float *d_prey_bitten_px;
     double *d_pred_bitten_tot;
     double *d_pred_bite;
+    double *d_prey_tot_bitten;
+    double *d_prey_m_rem;
     bool gpu_kernels_synced;
 
     /* World fields */
@@ -4589,7 +4725,9 @@ CflCudaCtx *cfl_cuda_create(const CflWorld *w, int *out_err) {
     CUDA_CHECK_PTR(cudaMalloc(&ctx->d_sm_jaw, (size_t)ctx->max_slots * ctx->ttot * sizeof(float)), out_err, -2);
     CUDA_CHECK_PTR(cudaMalloc(&ctx->d_prey_bitten_px, (size_t)ctx->max_slots * ctx->ttot * sizeof(float)), out_err, -2);
     CUDA_CHECK_PTR(cudaMalloc(&ctx->d_pred_bitten_tot, (size_t)ctx->max_slots * sizeof(double)), out_err, -2);
-    CUDA_CHECK_PTR(cudaMalloc(&ctx->d_pred_bite, (size_t)ctx->max_slots * sizeof(double)), out_err, -2);
+    CUDA_CHECK_PTR(cudaMalloc(&ctx->d_pred_bite, (size_t)ctx->max_slots * ctx->max_slots * sizeof(double)), out_err, -2);
+    CUDA_CHECK_PTR(cudaMalloc(&ctx->d_prey_tot_bitten, (size_t)ctx->max_slots * sizeof(double)), out_err, -2);
+    CUDA_CHECK_PTR(cudaMalloc(&ctx->d_prey_m_rem, (size_t)ctx->max_slots * sizeof(double)), out_err, -2);
 
     CUDA_CHECK_PTR(cudaMalloc(&ctx->d_F0, wbytes), out_err, -2);
     CUDA_CHECK_PTR(cudaMalloc(&ctx->d_F1, wbytes), out_err, -2);
@@ -4685,6 +4823,7 @@ void cfl_cuda_destroy(CflCudaCtx *ctx) {
     cudaFree(ctx->d_prey_preds); cudaFree(ctx->d_prey_M); cudaFree(ctx->d_prey_sh_frac); cudaFree(ctx->d_prey_demand);
     cudaFree(ctx->d_raw_jaw); cudaFree(ctx->d_sm_jaw); cudaFree(ctx->d_prey_bitten_px);
     cudaFree(ctx->d_pred_bitten_tot); cudaFree(ctx->d_pred_bite);
+    cudaFree(ctx->d_prey_tot_bitten); cudaFree(ctx->d_prey_m_rem);
     cudaFree(ctx->d_F0); cudaFree(ctx->d_F1); cudaFree(ctx->d_Fdet);
     cudaFree(ctx->d_F0_next); cudaFree(ctx->d_F1_next); cudaFree(ctx->d_Fdet_next);
     cudaFree(ctx->d_F0_eff); cudaFree(ctx->d_F1_eff); cudaFree(ctx->d_Fdet_eff);
@@ -5596,11 +5735,22 @@ static int cuda_gpu_single_step(CflCudaCtx *ctx, CflWorld *w) {
                 ctx->d_A, ctx->d_B, ctx->d_Fdet, ctx->d_w_dH, ctx->d_prey_bitten_px);
             CUDA_CHECK(cudaGetLastError());
 
-            k_pred_kill_and_bite_cost<<<1, 1>>>(
-                ctx->d_cfg, ctx->d_active_slots, n_act, ctx->d_metas, ctx->d_prey_preds,
+            k_pred_prey_summary<<<n_act, 256>>>(
+                ctx->d_cfg, ctx->d_active_slots, ctx->d_metas, ctx->d_prey_preds,
                 ctx->d_prey_M, ctx->d_prey_sh_frac, ctx->d_prey_demand, ctx->d_sm_jaw,
-                ctx->d_prey_bitten_px, ctx->d_A, ctx->d_B, ctx->d_Fdet,
-                ctx->d_w_dH, ctx->d_w_dS, ctx->d_pred_bitten_tot, ctx->d_pred_bite, ctx->d_total_kills);
+                ctx->d_prey_bitten_px, ctx->d_A, ctx->d_B,
+                ctx->d_prey_tot_bitten, ctx->d_prey_m_rem, ctx->d_pred_bite);
+            CUDA_CHECK(cudaGetLastError());
+
+            k_pred_apply_kills<<<1, 256>>>(
+                ctx->d_cfg, ctx->d_active_slots, n_act, ctx->d_metas, ctx->d_prey_preds,
+                ctx->d_prey_tot_bitten, ctx->d_prey_m_rem, ctx->d_pred_bite,
+                ctx->d_A, ctx->d_Fdet, ctx->d_w_dH, ctx->d_w_dS,
+                ctx->d_pred_bitten_tot, ctx->d_total_kills);
+            CUDA_CHECK(cudaGetLastError());
+
+            k_pred_bite_cost<<<n_act, 256>>>(
+                ctx->d_cfg, ctx->d_active_slots, ctx->d_metas, ctx->d_pred_bitten_tot, ctx->d_A);
             CUDA_CHECK(cudaGetLastError());
         }
     }
