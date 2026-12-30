@@ -171,6 +171,7 @@ PENDING_SIG=""
 
 forward_signal() {
     local sig="$1"
+    local p
     PENDING_SIG="$sig"
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] Batch shell caught SIG${sig}; forwarding to ${#PIDS[@]} worker(s): ${PIDS[*]-}" >&2
     if [ "${#PIDS[@]}" -gt 0 ]; then
@@ -246,8 +247,8 @@ for idx in "${!PIDS[@]}"; do
         wait "$p" 2>/dev/null
         rc=$?
     done
-    # Capture non-signal error exit codes (1..127)
-    if [ "$rc" -ne 0 ] && [ "$rc" -lt 128 ]; then
+    # Capture non-zero exit codes (including unexpected signal terminations)
+    if [ "$rc" -ne 0 ]; then
         echo "[WARN] Seed ${s} (pid ${p}) exited with status ${rc}" >&2
         WORST_RC="$rc"
     else

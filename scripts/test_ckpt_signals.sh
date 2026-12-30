@@ -292,6 +292,18 @@ static int run_worker(const char *ckpt_dir, int target_steps, int delay_ms, unsi
     CflDualCkpt dc;
     cfl_ckpt_dual_init(&dc, ckpt_dir);
 
+    /* Signal readiness strictly AFTER sigaction + world initialization */
+    {
+        char ready_tmp[512], ready_dst[512];
+        snprintf(ready_tmp, sizeof(ready_tmp), "%s/READY.tmp", ckpt_dir);
+        snprintf(ready_dst, sizeof(ready_dst), "%s/READY", ckpt_dir);
+        FILE *rfp = fopen(ready_tmp, "w");
+        if (!rfp) { cfl_destroy(w); return 5; }
+        fputs("1\n", rfp);
+        fclose(rfp);
+        if (rename(ready_tmp, ready_dst) != 0) { cfl_destroy(w); return 5; }
+    }
+
     struct timespec ts;
     ts.tv_sec = delay_ms / 1000;
     ts.tv_nsec = (long)(delay_ms % 1000) * 1000000L;
@@ -373,6 +385,7 @@ PIDS=()
 PENDING_SIG=""
 fwd() {
     local sig="$1"
+    local p
     PENDING_SIG="$sig"
     if [ "${#PIDS[@]}" -gt 0 ]; then
         for p in "${PIDS[@]}"; do
@@ -401,7 +414,7 @@ for p in "${PIDS[@]}"; do
         wait "$p" 2>/dev/null
         rc=$?
     done
-    if [ "$rc" -ne 0 ] && [ "$rc" -lt 128 ]; then WORST="$rc"; fi
+    if [ "$rc" -ne 0 ]; then WORST="$rc"; fi
 done
 exit "$WORST"
 SBATCH_SIM
@@ -415,8 +428,8 @@ READY1="${TMP_DIR}/ready1"
 
 bash "${TMP_DIR}/sim_sbatch.sh" "${TMP_DIR}/test_ckpt_driver" "${SIG1_A}" "${SIG1_B}" 80 35 "${READY1}" &
 WRAP_PID=$!
-while [ ! -f "${READY1}" ]; do sleep 0.02; done
-sleep 0.35
+while [ ! -f "${READY1}" ] || [ ! -f "${SIG1_A}/READY" ] || [ ! -f "${SIG1_B}/READY" ]; do sleep 0.02; done
+sleep 0.15
 kill -USR1 "${WRAP_PID}"
 wait "${WRAP_PID}"
 RC=$?
@@ -438,10 +451,10 @@ SIG2_B="${TMP_DIR}/sig_term_s2"
 mkdir -p "${SIG2_A}" "${SIG2_B}"
 READY2="${TMP_DIR}/ready2"
 
-bash "${TMP_DIR}/sim_sbatch.sh" "${TMP_DIR}/test_ckpt_driver" "${SIG2_A}" "${SIG2_B}" 16 40 "${READY2}" &
+bash "${TMP_DIR}/sim_sbatch.sh" "${TMP_DIR}/test_ckpt_driver" "${SIG2_A}" "${SIG2_B}" 30 40 "${READY2}" &
 WRAP_PID=$!
-while [ ! -f "${READY2}" ]; do sleep 0.02; done
-sleep 0.30
+while [ ! -f "${READY2}" ] || [ ! -f "${SIG2_A}/READY" ] || [ ! -f "${SIG2_B}/READY" ]; do sleep 0.02; done
+sleep 0.15
 kill -TERM "${WRAP_PID}"
 wait "${WRAP_PID}"
 RC=$?
@@ -453,22 +466,22 @@ if [ -f "${SIG2_A}/DONE" ] || [ -f "${SIG2_B}/DONE" ]; then
     echo "FAIL: DONE marker must NOT be written on SIGTERM preemption" >&2
     exit 1
 fi
-"${TMP_DIR}/test_ckpt_driver" --verify-step "${SIG2_A}" 1 15
-"${TMP_DIR}/test_ckpt_driver" --verify-step "${SIG2_B}" 1 15
+"${TMP_DIR}/test_ckpt_driver" --verify-step "${SIG2_A}" 1 29
+"${TMP_DIR}/test_ckpt_driver" --verify-step "${SIG2_B}" 1 29
 echo "[PASS] SIGTERM forwarded to background workers -> clean checkpoint without DONE"
 
-# Resume to completion (target=16)
-bash "${TMP_DIR}/sim_sbatch.sh" "${TMP_DIR}/test_ckpt_driver" "${SIG2_A}" "${SIG2_B}" 16 5 ""
+# Resume to completion (target=30)
+bash "${TMP_DIR}/sim_sbatch.sh" "${TMP_DIR}/test_ckpt_driver" "${SIG2_A}" "${SIG2_B}" 30 5 ""
 if [ ! -f "${SIG2_A}/DONE" ] || [ ! -f "${SIG2_B}/DONE" ]; then
     echo "FAIL: DONE marker missing after completing target steps" >&2
     exit 1
 fi
-"${TMP_DIR}/test_ckpt_driver" --verify-step "${SIG2_A}" 16 16
-"${TMP_DIR}/test_ckpt_driver" --verify-step "${SIG2_B}" 16 16
-echo "[PASS] Auto-resume reached target_steps=16 and wrote DONE markers"
+"${TMP_DIR}/test_ckpt_driver" --verify-step "${SIG2_A}" 30 30
+"${TMP_DIR}/test_ckpt_driver" --verify-step "${SIG2_B}" 30 30
+echo "[PASS] Auto-resume reached target_steps=30 and wrote DONE markers"
 
 # Short-circuit check when DONE is present
-bash "${TMP_DIR}/sim_sbatch.sh" "${TMP_DIR}/test_ckpt_driver" "${SIG2_A}" "${SIG2_B}" 16 5 ""
+bash "${TMP_DIR}/sim_sbatch.sh" "${TMP_DIR}/test_ckpt_driver" "${SIG2_A}" "${SIG2_B}" 30 5 ""
 echo "[PASS] DONE short-circuit exited 0 immediately"
 
 # Optional exp19_cfl CLI smoke test once M3b wires --ckpt-dir
