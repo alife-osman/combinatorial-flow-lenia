@@ -1,0 +1,1417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Combinatorial Flow-Lenia — Organ & Ecology Studio</title>
+<style>
+  :root {
+    --bg: #05080d;
+    --panel: #0b111a;
+    --card: #101926;
+    --border: #1b283a;
+    --text: #e4edf7;
+    --muted: #7d93b0;
+    --core: #14d8a4;
+    --prop: #2b82ff;
+    --shell: #ffb81c;
+    --eye: #ffffff;
+    --gland: #8c4dff;
+    --pred: #ff2436;
+    --ganglion: #f472b6;
+    --reef: #f59e0b;
+    --f0: #34d399;
+    --f1: #60a5fa;
+    --fdet: #d97706;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, monospace;
+    display: flex;
+    height: 100vh;
+    overflow: hidden;
+  }
+  #stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+    gap: 8px;
+    position: relative;
+    background: radial-gradient(circle at center, #0a121d 0%, #04060a 100%);
+    min-width: 0;
+    min-height: 0;
+  }
+  #dualStage {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 100%;
+    max-width: 100%;
+    min-height: 0;
+  }
+  .canvasWrap {
+    position: relative;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 24px 70px rgba(0,0,0,0.75), 0 0 0 1px rgba(45,212,191,0.10);
+    flex: 0 0 auto;
+  }
+  #canvasWrapB { display: none; }
+  body.compare #canvasWrapB { display: block; }
+  canvas.simCanvas {
+    display: block;
+    width: min(74vh, calc(100vw - 410px));
+    height: min(74vh, calc(100vw - 410px));
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+  }
+  body.compare canvas.simCanvas {
+    width: min(62vh, calc((100vw - 432px) / 2));
+    height: min(62vh, calc((100vw - 432px) / 2));
+  }
+  canvas.simCanvas.dragging { cursor: grabbing; }
+  .hud {
+    position: absolute;
+    top: 8px; left: 8px; right: 8px;
+    background: rgba(6,10,16,0.84);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 10.5px;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+    display: flex;
+    gap: 6px 10px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .paneTag {
+    display: none;
+    font-weight: 700;
+    color: var(--core);
+    border: 1px solid rgba(20,216,164,0.35);
+    border-radius: 4px;
+    padding: 0 5px;
+    background: rgba(20,216,164,0.10);
+  }
+  .paneTag.tagB {
+    color: var(--prop);
+    border-color: rgba(43,130,255,0.35);
+    background: rgba(43,130,255,0.10);
+  }
+  body.compare .paneTag { display: inline-block; }
+  .trackedHud {
+    color: #93c5fd;
+    display: none;
+  }
+  .inspector {
+    position: absolute;
+    bottom: 8px; left: 8px;
+    background: rgba(6,10,16,0.88);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,0.10);
+    border-radius: 7px;
+    padding: 4px 8px;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    pointer-events: none;
+    max-width: 72%;
+  }
+  .zoomBadge {
+    position: absolute;
+    bottom: 8px; right: 8px;
+    background: rgba(6,10,16,0.84);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 7px;
+    padding: 4px 8px;
+    font-size: 10.5px;
+    color: var(--muted);
+    display: flex;
+    gap: 6px;
+    align-items: center;
+  }
+  .zoomBadge button {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 10px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .zoomBadge button:hover { border-color: var(--core); }
+  .lockBadge {
+    display: none;
+    align-items: center;
+    gap: 5px;
+    color: var(--core);
+    border-right: 1px solid var(--border);
+    padding-right: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  .lockBadge.active { display: inline-flex; }
+  .lockBadge button {
+    color: var(--core);
+    border-color: rgba(20,216,164,0.45);
+  }
+  #deltaStrip {
+    display: none;
+    width: min(124vh, calc(100vw - 410px));
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 12px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  body.compare #deltaStrip { display: flex; }
+  .deltaPos { color: #34d399; font-weight: 600; }
+  .deltaNeg { color: #f87171; font-weight: 600; }
+  .deltaZero { color: var(--muted); }
+  #controls {
+    width: min(74vh, calc(100vw - 410px));
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 8px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  body.compare #controls {
+    width: min(124vh, calc(100vw - 410px));
+  }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  button.btn {
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 11.5px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  button.btn:hover { border-color: var(--core); }
+  button.btn.primary { background: rgba(45,212,191,0.14); border-color: var(--core); color: var(--core); }
+  button.btn.active { background: rgba(56,189,248,0.18); border-color: var(--prop); color: #fff; }
+  select, input[type="range"] { accent-color: var(--core); }
+  select {
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 11.5px;
+    font-family: inherit;
+    max-width: 100%;
+  }
+  #scrubber { flex: 1; min-width: 120px; }
+  #sidebar {
+    width: 380px;
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    padding: 12px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .brand {
+    display: flex; justify-content: space-between; align-items: baseline;
+    border-bottom: 1px solid var(--border); padding-bottom: 8px;
+  }
+  .brand h1 { margin: 0; font-size: 14px; letter-spacing: 0.02em; color: var(--core); }
+  .brand a { color: var(--muted); font-size: 11px; text-decoration: none; }
+  .brand a:hover { color: var(--text); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .cardTitle {
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .lensGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .legendGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; font-size: 10.5px; color: var(--muted); }
+  .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+  canvas.chart { width: 100%; height: 68px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.05); display: block; }
+  .statVal { font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  label.chk { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  #statusMsg, #statusMsgB { font-size: 11px; color: var(--muted); }
+  .compareOnly { display: none; }
+  body.compare .compareOnly { display: flex; }
+  body.compare .compareCard { display: flex; }
+  .compareCard { display: none; }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <div id="dualStage">
+    <div id="canvasWrap" class="canvasWrap">
+      <canvas id="simCanvas" class="simCanvas" width="768" height="768"></canvas>
+      <div id="hud" class="hud">
+        <span class="paneTag">A</span>
+        <span>Step <b id="hudStep">0</b></span>
+        <span>Frame <b id="hudFrame">0/0</b></span>
+        <span>N=<b id="hudN">0</b> · M=<b id="hudM">0</b></span>
+        <span>C=<b id="hudC" style="color:var(--core)">0</b> · H=<b id="hudH" style="color:var(--eye)">0</b></span>
+        <span>P=<b id="hudP" style="color:var(--prop)">0%</b> · S=<b id="hudS" style="color:var(--shell)">0%</b> · E=<b id="hudE" style="color:var(--eye)">0%</b> · Gl=<b id="hudGl" style="color:var(--gland)">0%</b> · Brn=<b id="hudBrn">0%</b></span>
+        <span>G=<b id="hudG" style="color:var(--shell)">0</b> · Rf=<b id="hudRf" style="color:var(--reef)">0%</b></span>
+        <span id="hudTracked" class="trackedHud"></span>
+      </div>
+      <div id="inspector" class="inspector">Click creature to lock camera · Hover to inspect organs &amp; reef</div>
+      <div id="zoomBadge" class="zoomBadge">
+        <span id="lockBadge" class="lockBadge"><span id="lockTxt">Lock: (0,0)</span><button id="btnUnlock" type="button">Unlock</button></span>
+        <span id="zoomTxt">1.0×</span>
+        <button id="btnResetView" type="button">Reset</button>
+      </div>
+    </div>
+
+    <div id="canvasWrapB" class="canvasWrap">
+      <canvas id="simCanvasB" class="simCanvas" width="768" height="768"></canvas>
+      <div id="hudB" class="hud">
+        <span class="paneTag tagB">B</span>
+        <span>Step <b id="hudStepB">0</b></span>
+        <span>Frame <b id="hudFrameB">0/0</b></span>
+        <span>N=<b id="hudNB">0</b> · M=<b id="hudMB">0</b></span>
+        <span>C=<b id="hudCB" style="color:var(--core)">0</b> · H=<b id="hudHB" style="color:var(--eye)">0</b></span>
+        <span>P=<b id="hudPB" style="color:var(--prop)">0%</b> · S=<b id="hudSB" style="color:var(--shell)">0%</b> · E=<b id="hudEB" style="color:var(--eye)">0%</b> · Gl=<b id="hudGlB" style="color:var(--gland)">0%</b> · Brn=<b id="hudBrnB">0%</b></span>
+        <span>G=<b id="hudGB" style="color:var(--shell)">0</b> · Rf=<b id="hudRfB" style="color:var(--reef)">0%</b></span>
+        <span id="hudTrackedB" class="trackedHud"></span>
+      </div>
+      <div id="inspectorB" class="inspector">Click creature to lock camera · Hover to inspect organs &amp; reef</div>
+      <div id="zoomBadgeB" class="zoomBadge">
+        <span id="lockBadgeB" class="lockBadge"><span id="lockTxtB">Lock: (0,0)</span><button id="btnUnlockB" type="button">Unlock</button></span>
+        <span id="zoomTxtB">1.0×</span>
+        <button id="btnResetViewB" type="button">Reset</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="deltaStrip">
+    <span style="color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;font-size:10px">Delta (B − A)</span>
+    <span>ΔC=<b id="dC" class="deltaZero">—</b></span>
+    <span>ΔH=<b id="dH" class="deltaZero">—</b></span>
+    <span>ΔP%=<b id="dP" class="deltaZero">—</b></span>
+    <span>ΔS%=<b id="dS" class="deltaZero">—</b></span>
+    <span>ΔE%=<b id="dE" class="deltaZero">—</b></span>
+    <span>ΔGl%=<b id="dGl" class="deltaZero">—</b></span>
+  </div>
+
+  <div id="controls">
+    <div class="row">
+      <button id="btnPlay" class="btn primary">Play</button>
+      <button id="btnPrev" class="btn">◀</button>
+      <button id="btnNext" class="btn">▶</button>
+      <input id="scrubber" type="range" min="0" max="0" value="0" />
+      <span id="timeTxt" style="font-size:11px;color:var(--muted);min-width:68px;text-align:right">t = 0</span>
+      <button id="btnCompare" class="btn">Compare Side-by-Side</button>
+    </div>
+    <div class="row" style="justify-content:space-between">
+      <div class="row">
+        <span style="font-size:11px;color:var(--muted)">Speed:</span>
+        <button class="btn spdBtn" data-fps="4">0.25×</button>
+        <button class="btn spdBtn active" data-fps="15">1×</button>
+        <button class="btn spdBtn" data-fps="30">2×</button>
+        <button class="btn spdBtn" data-fps="60">4×</button>
+      </div>
+      <div class="row">
+        <label class="chk"><input id="chkCrisp" type="checkbox" /> Crisp Organs</label>
+        <label class="chk"><input id="chkSmooth" type="checkbox" checked /> Smooth Zoom</label>
+        <label class="chk"><input id="chkEnv" type="checkbox" checked /> Show Wisps &amp; Reefs</label>
+        <label class="chk compareOnly"><input id="chkFrame1to1" type="checkbox" /> 1:1 Frame</label>
+        <label class="chk compareOnly"><input id="chkSyncCam" type="checkbox" /> Sync Camera</label>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="sidebar">
+  <div class="brand">
+    <h1>Combinatorial Flow-Lenia</h1>
+    <a href="./replay.html">Legacy Replay ↗</a>
+  </div>
+
+  <div class="card">
+    <div class="cardTitle"><span>Replay Archive (Pane A)</span><span id="statusMsg">Loading…</span></div>
+    <select id="replaySelect"></select>
+    <div class="compareOnly" style="flex-direction:column;gap:6px;margin-top:4px;padding-top:6px;border-top:1px solid var(--border)">
+      <div class="cardTitle"><span>Compare Replay (Pane B)</span><span id="statusMsgB">Idle</span></div>
+      <select id="replaySelectB"></select>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="cardTitle"><span>Visual Lens</span></div>
+    <div class="lensGrid">
+      <button class="btn lensBtn active" data-lens="0">Organ Anatomy</button>
+      <button class="btn lensBtn" data-lens="4">Classic Lenia</button>
+      <button class="btn lensBtn" data-lens="1">Chemical Cascade</button>
+      <button class="btn lensBtn" data-lens="2">Reef &amp; Biomes</button>
+      <button class="btn lensBtn" data-lens="3" style="grid-column:span 2">Lineage Clones</button>
+    </div>
+    <div class="legendGrid" style="margin-top:4px">
+      <div><span class="swatch" style="background:var(--core)"></span>Core Soma</div>
+      <div><span class="swatch" style="background:var(--prop)"></span>Propulsor Tail</div>
+      <div><span class="swatch" style="background:var(--shell)"></span>Shell Mantle</div>
+      <div><span class="swatch" style="background:var(--eye)"></span>EyeSpot</div>
+      <div><span class="swatch" style="background:var(--gland)"></span>Metabolic Gland</div>
+      <div><span class="swatch" style="background:var(--pred)"></span>Predator Gland</div>
+      <div><span class="swatch" style="background:var(--ganglion)"></span>Ganglion (Brain)</div>
+      <div><span class="swatch" style="background:var(--f0)"></span>F0 Wisps / F1</div>
+      <div><span class="swatch" style="background:var(--reef)"></span>Coral Reef B</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="cardTitle"><span>Organ Adoption (%) <span class="compareOnly" style="color:var(--core)">[A]</span></span><span id="ch0Val" class="statVal"></span></div>
+    <canvas id="chartOrgans" class="chart" width="340" height="68"></canvas>
+  </div>
+
+  <div class="card">
+    <div class="cardTitle"><span>Complexity (C, H) &amp; Pop (N) <span class="compareOnly" style="color:var(--core)">[A]</span></span><span id="ch1Val" class="statVal"></span></div>
+    <canvas id="chartComplex" class="chart" width="340" height="68"></canvas>
+  </div>
+
+  <div class="card">
+    <div class="cardTitle"><span>Cascade (F0/F1/Fdet) &amp; Reef <span class="compareOnly" style="color:var(--core)">[A]</span></span><span id="ch2Val" class="statVal"></span></div>
+    <canvas id="chartEco" class="chart" width="340" height="68"></canvas>
+  </div>
+
+  <div class="card compareCard">
+    <div class="cardTitle"><span>Organ Adoption (%) <span style="color:var(--prop)">[B]</span></span><span id="ch0ValB" class="statVal"></span></div>
+    <canvas id="chartOrgansB" class="chart" width="340" height="68"></canvas>
+  </div>
+
+  <div class="card compareCard">
+    <div class="cardTitle"><span>Complexity (C, H) &amp; Pop (N) <span style="color:var(--prop)">[B]</span></span><span id="ch1ValB" class="statVal"></span></div>
+    <canvas id="chartComplexB" class="chart" width="340" height="68"></canvas>
+  </div>
+
+  <div class="card compareCard">
+    <div class="cardTitle"><span>Cascade (F0/F1/Fdet) &amp; Reef <span style="color:var(--prop)">[B]</span></span><span id="ch2ValB" class="statVal"></span></div>
+    <canvas id="chartEcoB" class="chart" width="340" height="68"></canvas>
+  </div>
+</div>
+
+<script>
+(() => {
+  const vsSrc = `#version 300 es
+  in vec2 aPos;
+  out vec2 vUv;
+  void main() {
+    vUv = aPos * 0.5 + 0.5;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+  }`;
+
+  // Texture packing from cfl_core.c:
+  // uT0: r=Core/2.5, g=Prop/2.5, b=F0, a=B(Reef)
+  // uT1: r=Lineage,  g=F1,       b=Shell/2.0, a=Eye/1.5
+  // uT2: r=Fdet,     g=Gland/2.0, b=PredGland/2.0, a=BiomeZ [0=Trench, 0.5=Gyre, 1=Shallows]
+  // uT3: r=Ganglion/1.5 (16-ch replays; 0 for 12-ch replays)
+  const fsSrc = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  out vec4 fragColor;
+  uniform sampler2D uT0, uT1, uT2, uT3;
+  uniform vec2 uPan;
+  uniform float uZoom, uTexN;
+  uniform int uLens, uSmooth, uShowEnv, uCrisp;
+
+  vec3 hsv2rgb(vec3 c) {
+    vec4 K = vec4(1.0, 2.0/3.0, 1.0/3.0, 3.0);
+    vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+  }
+
+  // True 16-tap Catmull-Rom bicubic interpolation for silky classic-Lenia fields!
+  vec4 cubicW(float v) {
+    vec4 n = vec4(1.0, 2.0, 3.0, 4.0) - v;
+    vec4 s = n * n * n;
+    float x = s.x;
+    float y = s.y - 4.0 * s.x;
+    float z = s.z - 4.0 * s.y + 6.0 * s.x;
+    float w = 6.0 - x - y - z;
+    return vec4(x, y, z, w) * (1.0 / 6.0);
+  }
+
+  vec4 sampleBicubic(sampler2D tex, vec2 uv) {
+    vec2 texCoords = uv * uTexN - 0.5;
+    vec2 fxy = fract(texCoords);
+    texCoords -= fxy;
+    vec4 xc = cubicW(fxy.x);
+    vec4 yc = cubicW(fxy.y);
+    vec4 c = texCoords.xxyy + vec2(-0.5, 1.5).xyxy;
+    vec4 s = vec4(xc.xz + xc.yw, yc.xz + yc.yw);
+    vec4 offset = c + vec4(xc.yw, yc.yw) / s;
+    offset /= uTexN;
+    vec4 s0 = texture(tex, fract(offset.xz));
+    vec4 s1 = texture(tex, fract(offset.yz));
+    vec4 s2 = texture(tex, fract(offset.xw));
+    vec4 s3 = texture(tex, fract(offset.yw));
+    float sx = s.x / (s.x + s.y);
+    float sy = s.z / (s.z + s.w);
+    return mix(mix(s3, s2, sx), mix(s1, s0, sx), sy);
+  }
+
+  // Smooth Bert-Chan Classic Lenia rainbow/turbo spectral colormap (black -> indigo -> cyan -> green -> gold -> white)
+  vec3 leniaSpectrum(float t) {
+    t = clamp(t, 0.0, 1.0);
+    vec3 c0 = vec3(0.00, 0.00, 0.02);
+    vec3 c1 = vec3(0.06, 0.08, 0.42);
+    vec3 c2 = vec3(0.04, 0.48, 0.88);
+    vec3 c3 = vec3(0.10, 0.86, 0.52);
+    vec3 c4 = vec3(0.96, 0.90, 0.16);
+    vec3 c5 = vec3(1.00, 0.36, 0.18);
+    vec3 c6 = vec3(1.00, 0.98, 0.94);
+    if (t < 0.16) return mix(c0, c1, t / 0.16);
+    if (t < 0.34) return mix(c1, c2, (t - 0.16) / 0.18);
+    if (t < 0.54) return mix(c2, c3, (t - 0.34) / 0.20);
+    if (t < 0.74) return mix(c3, c4, (t - 0.54) / 0.20);
+    if (t < 0.90) return mix(c4, c5, (t - 0.74) / 0.16);
+    return mix(c5, c6, (t - 0.90) / 0.10);
+  }
+
+  vec4 sampleTex(sampler2D t, vec2 uv) {
+    if (uSmooth == 0) {
+      vec2 p = (floor(uv * uTexN) + 0.5) / uTexN;
+      return texture(t, p);
+    }
+    return sampleBicubic(t, uv);
+  }
+
+  float bodyAt(vec2 uv) {
+    vec4 a = sampleTex(uT0, fract(uv));
+    vec4 b = sampleTex(uT1, fract(uv));
+    vec4 c = sampleTex(uT2, fract(uv));
+    vec4 d = sampleTex(uT3, fract(uv));
+    return a.r + a.g + b.b + b.a + c.g + d.r;
+  }
+
+  void main() {
+    vec2 uv = fract((vUv - 0.5) / uZoom + 0.5 + uPan);
+    vec4 t0 = sampleTex(uT0, uv);
+    vec4 t1 = sampleTex(uT1, uv);
+    vec4 t2 = sampleTex(uT2, uv);
+    vec4 t3 = sampleTex(uT3, uv);
+
+    float core     = t0.r;
+    float prop     = t0.g;
+    float f0       = t0.b;
+    float reef     = t0.a;
+    float lin      = t1.r;
+    float f1       = t1.g;
+    float shell    = t1.b;
+    float eye      = t1.a;
+    float fdet     = t2.r;
+    float gland    = t2.g;
+    float pred     = t2.b;
+    float bioZ     = t2.a;
+    float ganglion = t3.r;
+
+    float bodyM = core + prop + shell + eye + gland + ganglion;
+    vec3 col = vec3(0.015, 0.025, 0.042);
+
+    if (uLens == 0) {
+      // LENS 0: Organ Anatomy + Subtle Ecology Background
+      if (uShowEnv == 1) {
+        // Subtle 3-biome ocean tint (Trench deep indigo, Gyre slate-blue, Shallows deep teal)
+        vec3 bgTrench  = vec3(0.015, 0.018, 0.045);
+        vec3 bgGyre    = vec3(0.018, 0.032, 0.055);
+        vec3 bgShallow = vec3(0.020, 0.045, 0.052);
+        col = mix(bgTrench, bgGyre, smoothstep(0.15, 0.5, bioZ));
+        col = mix(col, bgShallow, smoothstep(0.5, 0.85, bioZ));
+        // F0 wisps (emerald glow), F1 (soft blue), Fdet (faint amber), Reef B (warm coral sandstone)
+        col += vec3(0.04, 0.30, 0.20) * pow(f0, 0.85);
+        col += vec3(0.04, 0.12, 0.22) * f1 * 0.45;
+        col += vec3(0.14, 0.08, 0.02) * fdet * 0.35;
+        float rVis = smoothstep(0.03, 0.70, reef);
+        col = mix(col, vec3(0.42, 0.28, 0.14) + vec3(0.30, 0.20, 0.08) * smoothstep(0.35, 0.85, reef), rVis * 0.85);
+      }
+
+      float nonPredGl = max(0.0, gland - pred);
+      if (uCrisp == 1) {
+        // Crisp Flat Mode: silky bicubic field, sharp membrane rim, winner-takes-most organ hues (no 3D lighting)
+        float wC  = pow(max(0.0, core * 1.15), 1.45);
+        float wP  = pow(max(0.0, prop * 1.35), 1.45);
+        float wS  = pow(max(0.0, shell * 1.55), 1.45);
+        float wG  = pow(max(0.0, nonPredGl * 1.50), 1.45);
+        float wPr = pow(max(0.0, pred * 1.90), 1.45);
+        float wE  = pow(max(0.0, eye * 2.20), 1.45);
+        float wGn = pow(max(0.0, ganglion * 1.90), 1.45);
+        float wSum = wC + wP + wS + wG + wPr + wE + wGn + 1e-5;
+
+        vec3 baseHue = (
+          vec3(0.08, 0.85, 0.64) * wC  +   // Core: emerald-teal
+          vec3(0.17, 0.51, 1.00) * wP  +   // Propulsor: electric blue
+          vec3(1.00, 0.72, 0.11) * wS  +   // Shell: amber-gold armor
+          vec3(0.55, 0.30, 1.00) * wG  +   // Metabolic gland: deep violet
+          vec3(1.00, 0.14, 0.21) * wPr +   // Predator gland: pure crimson red
+          vec3(1.00, 1.00, 1.00) * wE  +   // EyeSpot: bright white photoreceptor
+          vec3(0.96, 0.45, 0.71) * wGn     // Ganglion: soft rose-pink brain tissue
+        ) / wSum;
+
+        float fill   = smoothstep(0.045, 0.115, bodyM);
+        float coreHi = smoothstep(0.12, 0.65, bodyM);
+        float rim    = smoothstep(0.045, 0.095, bodyM) * (1.0 - smoothstep(0.105, 0.19, bodyM));
+
+        vec3 bodyCol = baseHue * (0.55 + 0.55 * coreHi);
+        float eps = 1.0 / uTexN;
+        float gx = bodyAt(uv + vec2(eps, 0.0)) - bodyAt(uv - vec2(eps, 0.0));
+        float gy = bodyAt(uv + vec2(0.0, eps)) - bodyAt(uv - vec2(0.0, eps));
+        vec3 norm = normalize(vec3(-gx * 5.0, -gy * 5.0, 0.35));
+        float light = 0.72 + 0.38 * max(0.0, dot(norm, normalize(vec3(-0.5, 0.65, 0.75))));
+        float spec  = pow(max(0.0, dot(norm, normalize(vec3(-0.35, 0.45, 1.0)))), 14.0) * 0.32;
+        bodyCol = bodyCol * light + vec3(spec);
+        bodyCol += mix(baseHue, vec3(0.95, 0.99, 1.0), 0.45) * rim * 0.55;
+        bodyCol += vec3(1.0, 0.96, 1.0) * smoothstep(0.22, 0.65, eye) * 0.65;
+        col = mix(col, min(bodyCol, vec3(1.20)), fill);
+      } else {
+        // Soft Dominance-Weighted Bioluminescent Mode (silky continuous field, zero additive whitewash!)
+        float wC  = pow(max(0.0, core * 1.15), 1.35);
+        float wP  = pow(max(0.0, prop * 1.35), 1.35);
+        float wS  = pow(max(0.0, shell * 1.55), 1.35);
+        float wG  = pow(max(0.0, nonPredGl * 1.50), 1.35);
+        float wPr = pow(max(0.0, pred * 1.95), 1.35);
+        float wE  = pow(max(0.0, eye * 2.30), 1.35);
+        float wGn = pow(max(0.0, ganglion * 1.90), 1.35);
+        float wSum = wC + wP + wS + wG + wPr + wE + wGn + 1e-5;
+        vec3 domHue = (
+          vec3(0.08, 0.85, 0.64) * wC  +   // Core: emerald-teal
+          vec3(0.17, 0.51, 1.00) * wP  +   // Propulsor: electric blue
+          vec3(1.00, 0.72, 0.11) * wS  +   // Shell: amber-gold
+          vec3(0.55, 0.30, 1.00) * wG  +   // Metabolic gland: deep violet
+          vec3(1.00, 0.14, 0.21) * wPr +   // Predator gland: pure crimson red
+          vec3(1.00, 1.00, 1.00) * wE  +   // EyeSpot: bright white photoreceptor
+          vec3(0.96, 0.45, 0.71) * wGn     // Ganglion: soft rose-pink brain tissue
+        ) / wSum;
+        // Subtle internal compartment boundary accent where two organs meet (zero harsh plastic rim!)
+        float maxW = max(max(max(wC, wP), max(wS, wG)), max(max(wPr, wE), wGn));
+        float seam = clamp((wSum - maxW) / (maxW + 0.04), 0.0, 1.0) * smoothstep(0.06, 0.22, bodyM);
+        float lum = pow(clamp(bodyM * 1.10, 0.0, 1.0), 0.72);
+        vec3 orgCol = domHue * (0.28 + 0.88 * lum);
+        orgCol *= (1.0 - 0.18 * seam); // delicate internal organ cleft shading
+        orgCol += vec3(0.98, 0.96, 1.00) * smoothstep(0.28, 0.75, eye) * 0.65;
+        float alpha = smoothstep(0.015, 0.14, bodyM);
+        col = mix(col, min(orgCol, vec3(1.18)), alpha);
+      }
+    } else if (uLens == 1) {
+      // LENS 1: Chemical Cascade (F0 Emerald, F1 Cyan-Blue, Fdet Amber, B Coral)
+      col = vec3(0.01, 0.015, 0.025);
+      col += vec3(0.10, 0.90, 0.50) * f0;
+      col += vec3(0.12, 0.45, 0.95) * f1 * 0.85;
+      col += vec3(0.95, 0.48, 0.08) * fdet * 0.85;
+      col += vec3(0.85, 0.75, 0.65) * smoothstep(0.25, 0.85, reef) * 0.45;
+      float edge = smoothstep(0.04, 0.25, bodyM);
+      col = mix(col, vec3(1.0), edge * 0.35);
+    } else if (uLens == 2) {
+      // LENS 2: Reef Matrix B & 3 Physical Biomes (Shallows/Gyre/Trench)
+      vec3 cTrench  = vec3(0.06, 0.07, 0.24);
+      vec3 cGyre    = vec3(0.05, 0.22, 0.36);
+      vec3 cShallow = vec3(0.08, 0.32, 0.28);
+      col = mix(cTrench, cGyre, smoothstep(0.15, 0.50, bioZ));
+      col = mix(col, cShallow, smoothstep(0.50, 0.85, bioZ));
+      // Subtle contour bands on bioZ
+      float contour = abs(fract(bioZ * 8.0) - 0.5);
+      col += vec3(0.08) * (1.0 - smoothstep(0.0, 0.05, contour));
+      // Biofilm mat (green-gold) -> Hard coral reef (bright orange-white)
+      col = mix(col, vec3(0.85, 0.58, 0.16), smoothstep(0.02, 0.35, reef));
+      col = mix(col, vec3(1.00, 0.88, 0.65), smoothstep(0.35, 0.80, reef));
+      float bVis = smoothstep(0.03, 0.20, bodyM);
+      col = mix(col, vec3(0.25, 0.95, 0.90), bVis * 0.65);
+    } else if (uLens == 4) {
+      // LENS 4: Classic Lenia Silky Bicubic Spectral Density Field (Bert Chan style!)
+      float d = clamp(bodyM * 1.15, 0.0, 1.0);
+      // Smooth sub-pixel gamma curve lifts silky concentric density rings cleanly off pure black
+      float s = smoothstep(0.012, 0.95, pow(d, 0.82));
+      col = leniaSpectrum(s);
+      if (uShowEnv == 1) {
+        // Ultra-subtle dark wisps & reef floor so Lenia rings stay the star
+        col += vec3(0.01, 0.06, 0.05) * f0 * (1.0 - s);
+        col += vec3(0.08, 0.05, 0.02) * smoothstep(0.10, 0.80, reef) * (1.0 - s);
+      }
+    } else {
+      // LENS 3: Clonal Lineage Colors
+      col = vec3(0.015, 0.022, 0.035) + vec3(0.03, 0.16, 0.10) * f0;
+      vec3 lc = hsv2rgb(vec3(fract(lin * 0.88 + 0.06), 0.78, 0.95));
+      float bVis = smoothstep(0.02, 0.16, bodyM);
+      col = mix(col, lc * (0.45 + 0.75 * clamp(bodyM, 0.0, 1.0)), bVis);
+      col += vec3(1.0) * smoothstep(0.20, 0.70, eye) * 0.7;
+    }
+
+    fragColor = vec4(col, 1.0);
+  }`;
+
+  function createGLContext(canvas) {
+    const gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: false });
+    if (!gl) return null;
+    function compile(type, src) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      return s;
+    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog);
+    gl.useProgram(prog);
+
+    const quad = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+    const aPos = gl.getAttribLocation(prog, 'aPos');
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+    const texes = [0, 1, 2, 3].map(u => {
+      const t = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0 + u);
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+      return t;
+    });
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, texes[3]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    gl.uniform1i(gl.getUniformLocation(prog, 'uT0'), 0);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uT1'), 1);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uT2'), 2);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uT3'), 3);
+    return {
+      gl, prog, texes,
+      uPan: gl.getUniformLocation(prog, 'uPan'),
+      uZoom: gl.getUniformLocation(prog, 'uZoom'),
+      uTexN: gl.getUniformLocation(prog, 'uTexN'),
+      uLens: gl.getUniformLocation(prog, 'uLens'),
+      uSmooth: gl.getUniformLocation(prog, 'uSmooth'),
+      uShowEnv: gl.getUniformLocation(prog, 'uShowEnv'),
+      uCrisp: gl.getUniformLocation(prog, 'uCrisp'),
+    };
+  }
+
+  function makePane(opts) {
+    const canvas = document.getElementById(opts.canvasId);
+    const ctxObj = createGLContext(canvas);
+    if (!ctxObj) {
+      alert('WebGL2 required');
+      return null;
+    }
+    return {
+      id: opts.id,
+      canvas,
+      ctx: ctxObj,
+      hudIds: opts.hudIds,
+      chartIds: opts.chartIds,
+      statusEl: document.getElementById(opts.statusId),
+      inspectorEl: document.getElementById(opts.inspectorId),
+      zoomTxtEl: document.getElementById(opts.zoomTxtId),
+      lockBadgeEl: document.getElementById(opts.lockBadgeId),
+      lockTxtEl: document.getElementById(opts.lockTxtId),
+      btnUnlockEl: document.getElementById(opts.btnUnlockId),
+      btnResetEl: document.getElementById(opts.btnResetId),
+      header: null,
+      rawBuf: null,
+      telemetry: null,
+      curFrame: 0,
+      curTelemetryFrame: null,
+      lastPlanes: null,
+      panX: 0,
+      panY: 0,
+      zoom: 1.0,
+      track: { active: false, tx: 0, ty: 0 },
+      dragging: false,
+      moved: false,
+      downX: 0,
+      downY: 0,
+      dragX: 0,
+      dragY: 0,
+      loadedItem: null,
+    };
+  }
+
+  const paneA = makePane({
+    id: 'A',
+    canvasId: 'simCanvas',
+    statusId: 'statusMsg',
+    inspectorId: 'inspector',
+    zoomTxtId: 'zoomTxt',
+    lockBadgeId: 'lockBadge',
+    lockTxtId: 'lockTxt',
+    btnUnlockId: 'btnUnlock',
+    btnResetId: 'btnResetView',
+    hudIds: {
+      step: 'hudStep', frame: 'hudFrame', n: 'hudN', m: 'hudM',
+      c: 'hudC', h: 'hudH', p: 'hudP', s: 'hudS', e: 'hudE', gl: 'hudGl', brn: 'hudBrn',
+      g: 'hudG', rf: 'hudRf', tracked: 'hudTracked',
+      ch0: 'ch0Val', ch1: 'ch1Val', ch2: 'ch2Val',
+    },
+    chartIds: { organs: 'chartOrgans', complex: 'chartComplex', eco: 'chartEco' },
+  });
+
+  const paneB = makePane({
+    id: 'B',
+    canvasId: 'simCanvasB',
+    statusId: 'statusMsgB',
+    inspectorId: 'inspectorB',
+    zoomTxtId: 'zoomTxtB',
+    lockBadgeId: 'lockBadgeB',
+    lockTxtId: 'lockTxtB',
+    btnUnlockId: 'btnUnlockB',
+    btnResetId: 'btnResetViewB',
+    hudIds: {
+      step: 'hudStepB', frame: 'hudFrameB', n: 'hudNB', m: 'hudMB',
+      c: 'hudCB', h: 'hudHB', p: 'hudPB', s: 'hudSB', e: 'hudEB', gl: 'hudGlB', brn: 'hudBrnB',
+      g: 'hudGB', rf: 'hudRfB', tracked: 'hudTrackedB',
+      ch0: 'ch0ValB', ch1: 'ch1ValB', ch2: 'ch2ValB',
+    },
+    chartIds: { organs: 'chartOrgansB', complex: 'chartComplexB', eco: 'chartEcoB' },
+  });
+
+  if (!paneA || !paneB) return;
+
+  let playing = false, fps = 15, lastTick = 0;
+  let lens = 0, smooth = 1, showEnv = 1, crisp = 0;
+  let compareMode = false, frame1to1 = false, syncCamera = false;
+  let replayItems = [];
+
+  function isCloseup(pane) {
+    return Boolean((pane.header && (pane.header.flags & 0x10) !== 0) || pane.telemetry?.closeup === true);
+  }
+
+  function parseHeader(ab) {
+    if (!ab || ab.byteLength < 72) throw new Error('Truncated .alife header');
+    const dv = new DataView(ab, 0, 72);
+    const magic = String.fromCharCode(...new Uint8Array(ab, 0, 7));
+    if (magic !== 'ALIFE01') throw new Error('Invalid .alife header: ' + magic);
+    const recN = dv.getUint32(16, true);
+    const nCh = dv.getUint32(20, true);
+    const nPlanes = Math.max(3, Math.ceil(nCh / 4));
+    const fsize = 4 + recN * recN * 4 * nPlanes;
+    const availFrames = fsize > 0 ? Math.floor((ab.byteLength - 72) / fsize) : 0;
+    const hdrFrames = dv.getUint32(24, true);
+    return {
+      version: dv.getUint32(8, true),
+      simN: dv.getUint32(12, true),
+      recN,
+      nCh,
+      nPlanes,
+      nFrames: hdrFrames > 0 ? Math.min(hdrFrames, availFrames) : availFrames,
+      stride: dv.getUint32(28, true),
+      dt: dv.getFloat32(32, true),
+      maxA: dv.getFloat32(36, true),
+      maxW: dv.getFloat32(40, true),
+      flags: dv.getUint32(44, true),
+    };
+  }
+
+  function getFrame(pane, idx) {
+    if (!pane.header || !pane.rawBuf) return null;
+    const N = pane.header.recN;
+    const nPlanes = pane.header.nPlanes || 3;
+    const pbytes = N * N * 4;
+    const fsize = 4 + pbytes * nPlanes;
+    const off = 72 + idx * fsize;
+    if (off + fsize > pane.rawBuf.byteLength) return null;
+    const step = new DataView(pane.rawBuf, off, 4).getUint32(0, true);
+    const planes = [];
+    for (let p = 0; p < nPlanes; p++) {
+      planes.push(new Uint8Array(pane.rawBuf, off + 4 + pbytes * p, pbytes));
+    }
+    return { idx, step, planes };
+  }
+
+  function bodyMassAtPixel(planes, N, x, y) {
+    const wx = ((x % N) + N) % N;
+    const wy = ((y % N) + N) % N;
+    const o = (wy * N + wx) * 4;
+    const p0 = planes[0], p1 = planes[1], p2 = planes[2], p3 = planes.length > 3 ? planes[3] : null;
+    return (p0[o] + p0[o + 1] + p1[o + 2] + p1[o + 3] + p2[o + 1] + (p3 ? p3[o] : 0)) / 255.0;
+  }
+
+  function findToroidalBiomassCOM(planes, N, cx, cy, halfWin) {
+    let sumW = 0, sumDx = 0, sumDy = 0;
+    for (let dy = -halfWin; dy <= halfWin; dy++) {
+      for (let dx = -halfWin; dx <= halfWin; dx++) {
+        const m = bodyMassAtPixel(planes, N, cx + dx, cy + dy);
+        if (m > 0.08) {
+          sumW += m;
+          sumDx += dx * m;
+          sumDy += dy * m;
+        }
+      }
+    }
+    if (sumW <= 0) return null;
+    const tx = (((cx + sumDx / sumW) % N) + N) % N;
+    const ty = (((cy + sumDy / sumW) % N) + N) % N;
+    return { tx, ty };
+  }
+
+  function updateCameraBadges(pane) {
+    pane.zoomTxtEl.textContent = pane.zoom.toFixed(1) + '×';
+    if (pane.track.active) {
+      pane.lockBadgeEl.classList.add('active');
+      pane.lockTxtEl.textContent = `Lock: (${Math.round(pane.track.tx)},${Math.round(pane.track.ty)})`;
+    } else {
+      pane.lockBadgeEl.classList.remove('active');
+    }
+  }
+
+  function unlockPane(pane, redraw = true) {
+    if (!pane.track.active) return;
+    pane.track.active = false;
+    updateCameraBadges(pane);
+    if (redraw) drawGL(pane);
+  }
+
+  function resetPaneView(pane) {
+    pane.panX = 0;
+    pane.panY = 0;
+    pane.zoom = 1.0;
+    pane.track.active = false;
+    updateCameraBadges(pane);
+    drawGL(pane);
+  }
+
+  function partnerPane(pane) {
+    return pane === paneA ? paneB : paneA;
+  }
+
+  function maybeSyncCameraFrom(srcPane) {
+    if (!compareMode || !syncCamera) return;
+    const dst = partnerPane(srcPane);
+    dst.panX = srcPane.panX;
+    dst.panY = srcPane.panY;
+    dst.zoom = srcPane.zoom;
+    dst.track.active = false;
+    updateCameraBadges(dst);
+    drawGL(dst);
+  }
+
+  function drawGL(pane) {
+    if (!pane.header) return;
+    const { gl, uPan, uZoom, uTexN, uLens, uSmooth, uShowEnv, uCrisp } = pane.ctx;
+    gl.viewport(0, 0, pane.canvas.width, pane.canvas.height);
+    gl.uniform2f(uPan, pane.panX, pane.panY);
+    gl.uniform1f(uZoom, pane.zoom);
+    gl.uniform1f(uTexN, pane.header.recN);
+    gl.uniform1i(uLens, lens);
+    gl.uniform1i(uSmooth, smooth);
+    gl.uniform1i(uShowEnv, showEnv);
+    gl.uniform1i(uCrisp, crisp);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  function drawChart(pane, id, series, yMin, yMax) {
+    const c = document.getElementById(id);
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    const W = c.width, H = c.height;
+    ctx.fillStyle = '#09101a'; ctx.fillRect(0, 0, W, H);
+    const tel = pane.telemetry;
+    if (!tel || !tel.frames || tel.frames.length < 2) return;
+    const frs = tel.frames, n = frs.length;
+    let lo = yMin, hi = yMax;
+    if (hi == null) {
+      hi = 1e-5;
+      for (const s of series) for (let i = 0; i < n; i++) {
+        const v = s.get(frs[i]); if (v != null && v > hi) hi = v;
+      }
+      hi *= 1.15;
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)'; ctx.lineWidth = 1;
+    for (let g = 1; g <= 3; g++) {
+      ctx.beginPath(); ctx.moveTo(0, H * g / 4); ctx.lineTo(W, H * g / 4); ctx.stroke();
+    }
+    for (const s of series) {
+      ctx.strokeStyle = s.color; ctx.lineWidth = s.dashed ? 1.1 : 1.6;
+      ctx.setLineDash(s.dashed ? [3, 3] : []);
+      ctx.beginPath();
+      let st = false;
+      for (let i = 0; i < n; i++) {
+        const v = s.get(frs[i]);
+        if (v == null || Number.isNaN(v)) { st = false; continue; }
+        const x = (i / (n - 1)) * W;
+        const y = H - 3 - ((v - lo) / (hi - lo)) * (H - 6);
+        if (!st) { ctx.moveTo(x, y); st = true; } else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    const px = (Math.min(pane.curFrame, n - 1) / Math.max(1, n - 1)) * W;
+    ctx.strokeStyle = 'rgba(255,255,255,0.80)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, H); ctx.stroke();
+  }
+
+  function updateHUD(pane, fr) {
+    const ids = pane.hudIds;
+    document.getElementById(ids.step).textContent = fr.step.toLocaleString();
+    document.getElementById(ids.frame).textContent = `${fr.idx + 1}/${pane.header.nFrames}`;
+    if (pane === paneA) {
+      document.getElementById('timeTxt').textContent = `t = ${fr.step.toLocaleString()}`;
+      document.getElementById('scrubber').value = fr.idx;
+    }
+
+    const trackedEl = document.getElementById(ids.tracked);
+    if (!pane.telemetry || !pane.telemetry.frames || !pane.telemetry.frames.length) {
+      pane.curTelemetryFrame = null;
+      trackedEl.style.display = 'none';
+      return;
+    }
+    const f = pane.telemetry.frames[Math.min(fr.idx, pane.telemetry.frames.length - 1)];
+    pane.curTelemetryFrame = f;
+
+    document.getElementById(ids.n).textContent = f.alive ?? f.N ?? 0;
+    document.getElementById(ids.m).textContent = Math.round(f.mass ?? f.M ?? 0).toLocaleString();
+    document.getElementById(ids.c).textContent = f.mean_C != null ? f.mean_C.toFixed(2) : '—';
+    document.getElementById(ids.h).textContent = f.mean_H != null ? f.mean_H.toFixed(2) : '—';
+    document.getElementById(ids.p).textContent = `${Math.round(f.prop_pct ?? 0)}%`;
+    document.getElementById(ids.s).textContent = `${Math.round(f.shell_pct ?? 0)}%`;
+    document.getElementById(ids.e).textContent = `${Math.round(f.eye_pct ?? 0)}%`;
+    document.getElementById(ids.gl).textContent = `${Math.round(f.gland_pct ?? 0)}%`;
+    document.getElementById(ids.brn).textContent = `${Math.round(f.brn_pct ?? 0)}%`;
+    document.getElementById(ids.g).textContent = f.max_gen ?? 0;
+    document.getElementById(ids.rf).textContent = f.rf_pct != null ? f.rf_pct.toFixed(1) + '%' : '0%';
+
+    if (f.tracked_id != null && f.tracked_x != null && f.tracked_y != null) {
+      trackedEl.style.display = 'inline';
+      const extraC = f.tracked_C != null ? ` C=${f.tracked_C}` : '';
+      trackedEl.textContent = `Tracked #${f.tracked_id} @ (${Number(f.tracked_x).toFixed(1)}, ${Number(f.tracked_y).toFixed(1)})${extraC}`;
+    } else {
+      trackedEl.style.display = 'none';
+    }
+
+    document.getElementById(ids.ch0).innerHTML =
+      `<span style="color:var(--prop)">P ${Math.round(f.prop_pct ?? 0)}%</span> ` +
+      `<span style="color:var(--shell)">S ${Math.round(f.shell_pct ?? 0)}%</span> ` +
+      `<span style="color:var(--eye)">E ${Math.round(f.eye_pct ?? 0)}%</span> ` +
+      `<span style="color:var(--gland)">G ${Math.round(f.gland_pct ?? 0)}%</span> ` +
+      `<span style="color:#fff">B ${Math.round(f.brn_pct ?? 0)}%</span>`;
+    document.getElementById(ids.ch1).innerHTML =
+      `<span style="color:var(--core)">C=${(f.mean_C ?? 0).toFixed(2)}</span> · ` +
+      `<span style="color:var(--eye)">H=${(f.mean_H ?? 0).toFixed(2)}</span> · N=${f.alive ?? 0}`;
+    document.getElementById(ids.ch2).innerHTML =
+      `<span style="color:var(--f0)">F0 ${(f.mean_F0 ?? 0).toFixed(2)}</span> ` +
+      `<span style="color:var(--f1)">F1 ${(f.mean_F1 ?? 0).toFixed(2)}</span> ` +
+      `<span style="color:var(--fdet)">Fd ${(f.mean_Fdet ?? 0).toFixed(2)}</span> ` +
+      `<span style="color:var(--reef)">Rf ${(f.rf_pct ?? 0).toFixed(1)}%</span>`;
+
+    drawChart(pane, pane.chartIds.organs, [
+      { color: '#38bdf8', get: x => x.prop_pct },
+      { color: '#fbbf24', get: x => x.shell_pct },
+      { color: '#f472b6', get: x => x.eye_pct },
+      { color: '#a78bfa', get: x => x.gland_pct },
+      { color: '#e2e8f0', get: x => x.brn_pct, dashed: true },
+    ], 0, 100);
+    drawChart(pane, pane.chartIds.complex, [
+      { color: '#2dd4bf', get: x => x.mean_C },
+      { color: '#f472b6', get: x => x.mean_H },
+    ], 0, null);
+    drawChart(pane, pane.chartIds.eco, [
+      { color: '#34d399', get: x => x.mean_F0 },
+      { color: '#60a5fa', get: x => x.mean_F1 },
+      { color: '#d97706', get: x => x.mean_Fdet },
+      { color: '#f59e0b', get: x => (x.rf_pct ?? 0) / 20.0, dashed: true },
+    ], 0, 1.0);
+  }
+
+  function updateDeltaStrip() {
+    if (!compareMode) return;
+    const fA = paneA.curTelemetryFrame;
+    const fB = paneB.curTelemetryFrame;
+    const specs = [
+      ['dC', 'mean_C', 2, ''],
+      ['dH', 'mean_H', 2, ''],
+      ['dP', 'prop_pct', 1, '%'],
+      ['dS', 'shell_pct', 1, '%'],
+      ['dE', 'eye_pct', 1, '%'],
+      ['dGl', 'gland_pct', 1, '%'],
+    ];
+    for (const [elId, key, digits, suffix] of specs) {
+      const el = document.getElementById(elId);
+      const a = fA ? fA[key] : null;
+      const b = fB ? fB[key] : null;
+      if (a == null || b == null || Number.isNaN(a) || Number.isNaN(b)) {
+        el.textContent = '—';
+        el.className = 'deltaZero';
+      } else {
+        const d = b - a;
+        const eps = digits >= 2 ? 0.005 : 0.05;
+        el.textContent = (d > 0 ? '+' : '') + d.toFixed(digits) + suffix;
+        el.className = Math.abs(d) < eps ? 'deltaZero' : (d > 0 ? 'deltaPos' : 'deltaNeg');
+      }
+    }
+  }
+
+  function computePaneBIndex(idxA) {
+    if (!paneA.header || !paneB.header) return 0;
+    const nA = paneA.header.nFrames;
+    const nB = paneB.header.nFrames;
+    if (nB <= 1) return 0;
+    if (frame1to1) return Math.min(idxA, nB - 1);
+    return Math.round((idxA / Math.max(1, nA - 1)) * (nB - 1));
+  }
+
+  function showFrameForPane(pane, idx) {
+    if (!pane.header) return;
+    pane.curFrame = Math.max(0, Math.min(pane.header.nFrames - 1, Math.floor(idx)));
+    const fr = getFrame(pane, pane.curFrame);
+    if (!fr) return;
+    pane.lastPlanes = fr.planes;
+    const N = pane.header.recN;
+    const { gl, texes } = pane.ctx;
+    for (let u = 0; u < 3; u++) {
+      gl.activeTexture(gl.TEXTURE0 + u);
+      gl.bindTexture(gl.TEXTURE_2D, texes[u]);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, fr.planes[u]);
+    }
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, texes[3]);
+    if (fr.planes.length > 3) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, fr.planes[3]);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    }
+    if (pane.track.active) {
+      const com = findToroidalBiomassCOM(fr.planes, N, Math.round(pane.track.tx), Math.round(pane.track.ty), 14);
+      if (com) {
+        pane.track.tx = com.tx;
+        pane.track.ty = com.ty;
+      }
+      pane.panX = pane.track.tx / N - 0.5;
+      pane.panY = pane.track.ty / N - 0.5;
+      updateCameraBadges(pane);
+      if (compareMode && syncCamera) maybeSyncCameraFrom(pane);
+    }
+    drawGL(pane);
+    updateHUD(pane, fr);
+  }
+
+  function showFrame(idx) {
+    if (!paneA.header) return;
+    showFrameForPane(paneA, idx);
+    if (compareMode && paneB.header) {
+      showFrameForPane(paneB, computePaneBIndex(paneA.curFrame));
+    }
+    updateDeltaStrip();
+  }
+
+  function redrawBoth() {
+    drawGL(paneA);
+    if (compareMode) drawGL(paneB);
+  }
+
+  async function maybeGunzip(ab, url) {
+    const b = new Uint8Array(ab, 0, 2);
+    if (url.endsWith('.gz') || (b[0] === 0x1f && b[1] === 0x8b)) {
+      const ds = new DecompressionStream('gzip');
+      return await new Response(new Blob([ab]).stream().pipeThrough(ds)).arrayBuffer();
+    }
+    return ab;
+  }
+
+  async function loadReplayIntoPane(pane, item) {
+    if (!item) return;
+    if (pane === paneA) {
+      playing = false;
+      document.getElementById('btnPlay').textContent = 'Play';
+    }
+    pane.statusEl.textContent = 'Downloading…';
+    try {
+      const [abRaw, jResp] = await Promise.all([
+        fetch(item.alife, { cache: 'no-store' }).then(r => r.arrayBuffer()),
+        item.json ? fetch(item.json, { cache: 'no-store' }).then(r => r.ok ? r.json() : null).catch(() => null) : Promise.resolve(null),
+      ]);
+      pane.rawBuf = await maybeGunzip(abRaw, item.alife);
+      pane.header = parseHeader(pane.rawBuf);
+      pane.telemetry = jResp;
+      pane.loadedItem = item;
+      // Closeup Coordinate Guard: always reset pan=(0,0) on load; never pan using world tracked_x/y!
+      pane.panX = 0;
+      pane.panY = 0;
+      pane.zoom = 1.0;
+      pane.track = { active: false, tx: 0, ty: 0 };
+      updateCameraBadges(pane);
+
+      const closeupTag = isCloseup(pane) ? ' · Closeup' : '';
+      pane.statusEl.textContent = `${pane.header.recN}×${pane.header.recN} · ${pane.header.nFrames} fr${closeupTag}`;
+
+      if (pane === paneA) {
+        document.getElementById('scrubber').max = Math.max(0, pane.header.nFrames - 1);
+        showFrame(0);
+      } else {
+        showFrameForPane(paneB, paneA.header ? computePaneBIndex(paneA.curFrame) : 0);
+        updateDeltaStrip();
+      }
+      resizeCanvases();
+    } catch (e) {
+      pane.statusEl.textContent = 'Load failed';
+      console.error(e);
+    }
+  }
+
+  function resizeCanvases() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    for (const pane of [paneA, paneB]) {
+      if (pane === paneB && !compareMode) continue;
+      const rect = pane.canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const w = Math.min(1024, Math.max(256, Math.round(rect.width * dpr)));
+        const h = Math.min(1024, Math.max(256, Math.round(rect.height * dpr)));
+        if (pane.canvas.width !== w || pane.canvas.height !== h) {
+          pane.canvas.width = w;
+          pane.canvas.height = h;
+        }
+      }
+      drawGL(pane);
+    }
+  }
+
+  function attachPaneInteractions(pane) {
+    const canvas = pane.canvas;
+    canvas.addEventListener('pointerdown', e => {
+      pane.dragging = true;
+      pane.moved = false;
+      pane.downX = e.clientX;
+      pane.downY = e.clientY;
+      pane.dragX = e.clientX;
+      pane.dragY = e.clientY;
+      canvas.classList.add('dragging');
+    });
+
+    window.addEventListener('pointerup', e => {
+      if (!pane.dragging) return;
+      const totalDist = Math.hypot(e.clientX - pane.downX, e.clientY - pane.downY);
+      const wasClick = !pane.moved && totalDist < 4;
+      pane.dragging = false;
+      pane.moved = false;
+      canvas.classList.remove('dragging');
+
+      if (wasClick && pane.header && pane.lastPlanes) {
+        const rect = canvas.getBoundingClientRect();
+        if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) return;
+        const nx = (e.clientX - rect.left) / rect.width;
+        const ny = 1.0 - (e.clientY - rect.top) / rect.height;
+        const u = ((nx - 0.5) / pane.zoom + 0.5 + pane.panX) % 1;
+        const uf = u < 0 ? u + 1 : u;
+        const v = ((ny - 0.5) / pane.zoom + 0.5 + pane.panY) % 1;
+        const vf = v < 0 ? v + 1 : v;
+        const recN = pane.header.recN;
+        const px = Math.min(recN - 1, Math.max(0, Math.floor(uf * recN)));
+        const py = Math.min(recN - 1, Math.max(0, Math.floor(vf * recN)));
+        const searchR = Math.max(10, Math.round(recN * 0.045));
+        const com = findToroidalBiomassCOM(pane.lastPlanes, recN, px, py, searchR);
+        if (com) {
+          pane.track = { active: true, tx: com.tx, ty: com.ty };
+          pane.panX = pane.track.tx / recN - 0.5;
+          pane.panY = pane.track.ty / recN - 0.5;
+          if (pane.zoom < 2.5 && recN > 64) {
+            pane.zoom = 4.0;
+          }
+          updateCameraBadges(pane);
+          drawGL(pane);
+          maybeSyncCameraFrom(pane);
+        }
+      }
+    });
+
+    canvas.addEventListener('pointermove', e => {
+      const rect = canvas.getBoundingClientRect();
+      if (pane.dragging) {
+        const dist = Math.hypot(e.clientX - pane.downX, e.clientY - pane.downY);
+        if (pane.moved || dist >= 4) {
+          pane.moved = true;
+          if (pane.track.active) {
+            pane.track.active = false;
+            updateCameraBadges(pane);
+          }
+          pane.panX -= (e.clientX - pane.dragX) / rect.width / pane.zoom;
+          pane.panY += (e.clientY - pane.dragY) / rect.height / pane.zoom;
+          pane.dragX = e.clientX;
+          pane.dragY = e.clientY;
+          drawGL(pane);
+          maybeSyncCameraFrom(pane);
+        }
+        return;
+      }
+      if (!pane.header || !pane.lastPlanes) return;
+      const nx = (e.clientX - rect.left) / rect.width;
+      const ny = 1.0 - (e.clientY - rect.top) / rect.height;
+      const u = ((nx - 0.5) / pane.zoom + 0.5 + pane.panX) % 1; const uf = u < 0 ? u + 1 : u;
+      const v = ((ny - 0.5) / pane.zoom + 0.5 + pane.panY) % 1; const vf = v < 0 ? v + 1 : v;
+      const N = pane.header.recN;
+      const px = Math.min(N - 1, Math.floor(uf * N));
+      const py = Math.min(N - 1, Math.floor(vf * N));
+      const o = (py * N + px) * 4;
+      const p0 = pane.lastPlanes[0], p1 = pane.lastPlanes[1], p2 = pane.lastPlanes[2];
+      const core = (p0[o] / 255 * 2.5).toFixed(2), prop = (p0[o + 1] / 255 * 2.5).toFixed(2);
+      const f0 = (p0[o + 2] / 255).toFixed(2), reef = (p0[o + 3] / 255).toFixed(2);
+      const f1 = (p1[o + 1] / 255).toFixed(2), sh = (p1[o + 2] / 255 * 2.0).toFixed(2), eye = (p1[o + 3] / 255 * 1.5).toFixed(2);
+      const fdet = (p2[o] / 255).toFixed(2), glnd = (p2[o + 1] / 255 * 2.0).toFixed(2), prd = (p2[o + 2] / 255 * 2.0).toFixed(2);
+      const gng = ((pane.lastPlanes.length > 3 ? pane.lastPlanes[3][o] : 0) / 255 * 1.5).toFixed(2);
+      const bz = p2[o + 3] / 255;
+      const bname = bz > 0.65 ? 'Shallows' : (bz < 0.35 ? 'Trench' : 'Gyre');
+      pane.inspectorEl.innerHTML =
+        `(${px},${py}) <b>${bname}</b> | Core ${core} · Prop ${prop} · Sh ${sh} · Eye ${eye} · Gng ${gng} · Gl ${glnd}(P ${prd}) | F0 ${f0} · F1 ${f1} · Fd ${fdet} · B ${reef}`;
+    });
+
+    canvas.addEventListener('wheel', e => {
+      e.preventDefault();
+      pane.zoom = Math.max(1.0, Math.min(12.0, pane.zoom * (e.deltaY < 0 ? 1.18 : 0.85)));
+      updateCameraBadges(pane);
+      drawGL(pane);
+      maybeSyncCameraFrom(pane);
+    }, { passive: false });
+
+    pane.btnUnlockEl.onclick = () => unlockPane(pane, true);
+    pane.btnResetEl.onclick = () => {
+      resetPaneView(pane);
+      maybeSyncCameraFrom(pane);
+    };
+  }
+
+  attachPaneInteractions(paneA);
+  attachPaneInteractions(paneB);
+
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      unlockPane(paneA, true);
+      unlockPane(paneB, true);
+    }
+  });
+
+  // UI interactions
+  document.getElementById('btnPlay').onclick = () => {
+    playing = !playing;
+    document.getElementById('btnPlay').textContent = playing ? 'Pause' : 'Play';
+  };
+  document.getElementById('btnPrev').onclick = () => {
+    playing = false; document.getElementById('btnPlay').textContent = 'Play';
+    showFrame(paneA.curFrame - 1);
+  };
+  document.getElementById('btnNext').onclick = () => {
+    playing = false; document.getElementById('btnPlay').textContent = 'Play';
+    showFrame(paneA.curFrame + 1);
+  };
+  document.getElementById('scrubber').oninput = e => { showFrame(Number(e.target.value)); };
+  document.getElementById('chkCrisp').onchange = e => { crisp = e.target.checked ? 1 : 0; redrawBoth(); };
+  document.getElementById('chkSmooth').onchange = e => { smooth = e.target.checked ? 1 : 0; redrawBoth(); };
+  document.getElementById('chkEnv').onchange = e => { showEnv = e.target.checked ? 1 : 0; redrawBoth(); };
+  document.getElementById('chkFrame1to1').onchange = e => {
+    frame1to1 = e.target.checked;
+    if (compareMode && paneB.header) {
+      showFrameForPane(paneB, computePaneBIndex(paneA.curFrame));
+      updateDeltaStrip();
+    }
+  };
+  document.getElementById('chkSyncCam').onchange = e => {
+    syncCamera = e.target.checked;
+    if (syncCamera && compareMode) maybeSyncCameraFrom(paneA);
+  };
+  document.getElementById('btnCompare').onclick = () => {
+    compareMode = !compareMode;
+    document.body.classList.toggle('compare', compareMode);
+    document.getElementById('btnCompare').classList.toggle('active', compareMode);
+    resizeCanvases();
+    if (compareMode) {
+      const selB = document.getElementById('replaySelectB');
+      if (!paneB.loadedItem && replayItems.length) {
+        const idxB = Math.min(replayItems.length - 1, Number(selB.value || 0));
+        loadReplayIntoPane(paneB, replayItems[idxB]);
+      } else if (paneB.header) {
+        showFrameForPane(paneB, computePaneBIndex(paneA.curFrame));
+        updateDeltaStrip();
+      }
+    }
+  };
+
+  document.querySelectorAll('.spdBtn').forEach(b => b.onclick = () => {
+    document.querySelectorAll('.spdBtn').forEach(x => x.classList.remove('active'));
+    b.classList.add('active'); fps = Number(b.dataset.fps);
+  });
+  document.querySelectorAll('.lensBtn').forEach(b => b.onclick = () => {
+    document.querySelectorAll('.lensBtn').forEach(x => x.classList.remove('active'));
+    b.classList.add('active'); lens = Number(b.dataset.lens); redrawBoth();
+  });
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => resizeCanvases());
+    ro.observe(document.getElementById('stage'));
+  } else {
+    window.addEventListener('resize', resizeCanvases);
+  }
+
+  function raf(ts) {
+    requestAnimationFrame(raf);
+    if (playing && paneA.header && ts - lastTick >= 1000 / fps) {
+      lastTick = ts;
+      showFrame((paneA.curFrame + 1) % paneA.header.nFrames);
+    }
+  }
+  requestAnimationFrame(raf);
+
+  // Discover replays from serve.py (/api/replays), prioritizing cfl_* files!
+  fetch('/api/replays').then(r => r.json()).then(d => {
+    const selA = document.getElementById('replaySelect');
+    const selB = document.getElementById('replaySelectB');
+    replayItems = (d.replays || []).sort((a, b) => {
+      const ac = a.name.startsWith('cfl_') ? 0 : 1;
+      const bc = b.name.startsWith('cfl_') ? 0 : 1;
+      return ac - bc || a.name.localeCompare(b.name);
+    });
+    replayItems.forEach((it, i) => {
+      const label = `${it.name} (${(it.bytes / 1e6).toFixed(1)} MB)`;
+      const optA = document.createElement('option');
+      optA.value = i; optA.textContent = label;
+      selA.appendChild(optA);
+      const optB = document.createElement('option');
+      optB.value = i; optB.textContent = label;
+      selB.appendChild(optB);
+    });
+    if (replayItems.length > 1) selB.value = '1';
+    selA.onchange = () => loadReplayIntoPane(paneA, replayItems[Number(selA.value)]);
+    selB.onchange = () => loadReplayIntoPane(paneB, replayItems[Number(selB.value)]);
+    if (replayItems.length) {
+      loadReplayIntoPane(paneA, replayItems[0]);
+    } else {
+      paneA.statusEl.textContent = 'No .alife files found';
+    }
+  }).catch(() => {
+    paneA.statusEl.textContent = 'Run python3 serve.py';
+  });
+})();
+</script>
+</body>
+</html>

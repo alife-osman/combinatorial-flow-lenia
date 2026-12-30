@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Combinatorial Flow-Lenia — Live Interactive Studio</title>
+<style>
+  :root {
+    --bg: #05080d;
+    --panel: #0b111a;
+    --card: #101926;
+    --border: #1b283a;
+    --text: #e4edf7;
+    --muted: #7d93b0;
+    --core: #14d8a4;
+    --prop: #2b82ff;
+    --shell: #ffb81c;
+    --eye: #ffffff;
+    --gland: #8c4dff;
+    --pred: #ff2436;
+    --ganglion: #f472b6;
+    --reef: #f59e0b;
+    --f0: #34d399;
+    --f1: #60a5fa;
+    --fdet: #d97706;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, monospace;
+    display: flex;
+    height: 100vh;
+    overflow: hidden;
+  }
+  #stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 10px;
+    background: radial-gradient(circle at center, #0a1320 0%, #04060b 100%);
+    min-width: 0;
+    gap: 8px;
+  }
+  #canvasWrap {
+    position: relative;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 22px 60px rgba(0,0,0,0.82), 0 0 0 1px rgba(20,216,164,0.14);
+    width: min(82vh, calc(100vw - 410px));
+    height: min(82vh, calc(100vw - 410px));
+  }
+  #glCanvas, #ovCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  #ovCanvas { cursor: crosshair; }
+  #ovCanvas.dragging { cursor: grabbing; }
+  .hud {
+    position: absolute;
+    top: 8px; left: 8px; right: 8px;
+    background: rgba(6,10,16,0.84);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  .hud b { font-weight: 600; }
+  #bottomBadges {
+    position: absolute;
+    bottom: 8px; left: 8px; right: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    pointer-events: none;
+  }
+  .badge {
+    background: rgba(6,10,16,0.86);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,0.10);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 10.5px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    pointer-events: auto;
+    font-variant-numeric: tabular-nums;
+  }
+  .badge button {
+    background: #172334; border: 1px solid #2b3e56; color: var(--text);
+    border-radius: 4px; padding: 2px 6px; font-size: 10px; cursor: pointer;
+  }
+  .badge button:hover { background: #22344d; }
+  .badge.live { border-color: rgba(20,216,164,0.45); color: #9effe2; }
+  #controlsBar {
+    width: min(82vh, calc(100vw - 410px));
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 7px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .btn {
+    background: #152131;
+    border: 1px solid #26384f;
+    color: var(--text);
+    border-radius: 5px;
+    padding: 4px 8px;
+    font-size: 11px;
+    font-family: inherit;
+    cursor: pointer;
+  }
+  .btn:hover { background: #1d2e45; }
+  .btn.active { background: #14443c; border-color: var(--core); color: #b8ffec; }
+  .btn.warn.active { background: #462c12; border-color: var(--shell); color: #ffe0a3; }
+  .chk {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11px; color: var(--muted); cursor: pointer; user-select: none;
+  }
+  #sidebar {
+    width: 376px;
+    flex: 0 0 376px;
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    padding: 10px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .brand {
+    display: flex; align-items: baseline; justify-content: space-between;
+    padding-bottom: 4px; border-bottom: 1px solid var(--border);
+  }
+  .brand h1 { font-size: 13.5px; margin: 0; color: var(--core); letter-spacing: 0.02em; }
+  .brand span { font-size: 10.5px; color: var(--muted); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .cardTitle {
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted);
+  }
+  .statVal { color: var(--text); text-transform: none; font-variant-numeric: tabular-nums; }
+  .lensGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .sliderRow {
+    display: grid; grid-template-columns: 64px 1fr 34px; align-items: center; gap: 6px;
+    font-size: 10.5px; color: var(--muted);
+  }
+  input[type="range"] { width: 100%; accent-color: var(--core); margin: 0; }
+  input[type="text"], input[type="number"], select {
+    background: #0d1520; border: 1px solid #26384f; color: var(--text);
+    border-radius: 5px; padding: 4px 6px; font-size: 11px; font-family: inherit;
+  }
+  .legendGrid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 3px 8px; font-size: 10px; color: var(--muted);
+  }
+  .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+  canvas.chart {
+    width: 100%; height: 64px; background: #080d15; border: 1px solid #162233; border-radius: 5px;
+    display: block;
+  }
+  .orgTable {
+    width: 100%; border-collapse: collapse; font-size: 10px; font-variant-numeric: tabular-nums;
+  }
+  .orgTable th, .orgTable td {
+    text-align: left; padding: 2px 3px; border-bottom: 1px solid rgba(255,255,255,0.05);
+  }
+  .orgTable th { color: var(--muted); font-weight: 500; }
+  .barWrap { display: flex; align-items: center; gap: 5px; font-size: 10px; }
+  .barTrack { flex: 1; height: 6px; background: #0b131e; border-radius: 3px; overflow: hidden; }
+  .barFill { height: 100%; background: var(--core); }
+  .kvGrid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 3px 8px;
+    font-size: 10.5px; font-variant-numeric: tabular-nums;
+  }
+  .kvGrid span { color: var(--muted); }
+  .kvGrid b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="canvasWrap">
+    <canvas id="glCanvas" width="768" height="768"></canvas>
+    <canvas id="ovCanvas" width="768" height="768"></canvas>
+    <div class="hud">
+      <span>Step <b id="hStep">0</b></span>
+      <span>N=<b id="hN">0</b> · M=<b id="hM">0</b></span>
+      <span>C=<b id="hC" style="color:var(--core)">0</b> · H=<b id="hH" style="color:var(--eye)">0</b></span>
+      <span>P=<b id="hP" style="color:var(--prop)">0%</b> S=<b id="hS" style="color:var(--shell)">0%</b> E=<b id="hE" style="color:var(--eye)">0%</b> Gl=<b id="hGl" style="color:var(--gland)">0%</b></span>
+      <span>G=<b id="hG" style="color:var(--shell)">0</b> · K=<b id="hK" style="color:var(--pred)">0</b> · Rf=<b id="hRf" style="color:var(--reef)">0%</b></span>
+      <span>|dE|=<b id="hDE">0</b></span>
+    </div>
+    <div id="bottomBadges">
+      <div class="badge live">
+        <span id="bBackend">Connecting…</span>
+        <span>·</span>
+        <span id="bSps">0 st/s</span>
+        <span>·</span>
+        <span id="bNet">0 KB/f</span>
+      </div>
+      <div class="badge">
+        <span id="bFollow" style="display:none;color:#9effe2">Following #<b id="bFollowId">0</b> <button id="btnUnfollow">Unlock</button></span>
+        <span id="bZoom">1.0×</span>
+        <button id="btnResetCam">Reset View</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="controlsBar">
+    <div class="row">
+      <button class="btn modeBtn" data-mode="pause">Pause</button>
+      <button class="btn" id="btnStep">+1 Step</button>
+      <button class="btn modeBtn active" data-mode="slow">Slow (20/s)</button>
+      <button class="btn modeBtn" data-mode="med">Med (120/s)</button>
+      <button class="btn modeBtn warn" data-mode="turbo">Turbo</button>
+      <button class="btn modeBtn warn" data-mode="max">Warp / Max</button>
+      <span style="flex:1"></span>
+      <label class="chk"><input id="chkCrisp" type="checkbox" /> Crisp</label>
+      <label class="chk"><input id="chkSmooth" type="checkbox" checked /> Bicubic</label>
+      <select id="streamSel" title="Frame compression for localhost vs remote S3DF SSH">
+        <option value="raw">Local Raw (RGBA8)</option>
+        <option value="zlib">SSH Zlib (~70 KB)</option>
+        <option value="half">Wi-Fi Half+Zlib (~30 KB)</option>
+      </select>
+    </div>
+  </div>
+</div>
+
+<div id="sidebar">
+  <div class="brand">
+    <h1>C-F-L Live Studio</h1>
+    <span id="worldTag">Attach/Detach Safe</span>
+  </div>
+
+  <div class="card">
+    <div class="cardTitle"><span>Creature Inspector (Click Ocean)</span><span id="selTag" class="statVal">None</span></div>
+    <div id="inspEmpty" style="font-size:11px;color:var(--muted)">Click any creature to inspect its organ channels, Lenia rings, theta_A elasticity, CTRNN brain state, and Follow camera.</div>
+    <div id="inspBody" style="display:none;flex-direction:column;gap:6px">
+      <div class="row" style="justify-content:space-between;flex-wrap:nowrap;gap:6px">
+        <div style="min-width:0;overflow:hidden;font-size:11px;font-variant-numeric:tabular-nums">
+          <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><b id="iTitle" style="color:var(--core)">Org #0</b></div>
+          <div id="iMeta" style="font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
+          <button class="btn" id="btnFollowSel">Follow</button>
+          <button class="btn" id="btnClearSel">×</button>
+        </div>
+      </div>
+      <div class="kvGrid" id="iKV"></div>
+      <table class="orgTable">
+        <thead><tr><th>Ch</th><th>Organ</th><th>Frac</th><th>Rings/Rr</th><th>mu</th><th>a1/a2</th></tr></thead>
+        <tbody id="iOrgans"></tbody>
+      </table>
+      <div id="iBrain" style="display:flex;flex-direction:column;gap:3px"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="cardTitle"><span>Visual Lens &amp; Layer Opacity</span></div>
+    <div class="lensGrid">
+      <button class="btn lensBtn active" data-lens="0">Organ Anatomy</button>
+      <button class="btn lensBtn" data-lens="1">Chemical Cascade</button>
+      <button class="btn lensBtn" data-lens="2">Reef &amp; Biomes</button>
+      <button class="btn lensBtn" data-lens="3">Lineage Clones</button>
+    </div>
+    <div class="sliderRow"><span>Food</span><input id="slFood" type="range" min="0" max="1" step="0.05" value="1" /><span id="vFood">1.0</span></div>
+    <div class="sliderRow"><span>Reefs</span><input id="slReef" type="range" min="0" max="1" step="0.05" value="1" /><span id="vReef">1.0</span></div>
+    <div class="sliderRow"><span>Biomes</span><input id="slBiome" type="range" min="0" max="1" step="0.05" value="1" /><span id="vBiome">1.0</span></div>
+    <div class="legendGrid">
+      <div><span class="swatch" style="background:var(--core)"></span>Core Soma</div>
+      <div><span class="swatch" style="background:var(--prop)"></span>Propulsor</div>
+      <div><span class="swatch" style="background:var(--shell)"></span>Shell Armor</div>
+      <div><span class="swatch" style="background:var(--eye)"></span>EyeSpot</div>
+      <div><span class="swatch" style="background:var(--gland)"></span>Metab Gland</div>
+      <div><span class="swatch" style="background:var(--pred)"></span>Predator Jaw</div>
+      <div><span class="swatch" style="background:var(--ganglion)"></span>Ganglion (Brain)</div>
+      <div><span class="swatch" style="background:var(--f0)"></span>F0/F1 Wisps</div>
+      <div><span class="swatch" style="background:var(--reef)"></span>Coral Reef B</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="cardTitle"><span>Pop (N) · Complexity (C, H)</span><span id="cVal0" class="statVal"></span></div>
+    <canvas id="ch0" class="chart" width="340" height="64"></canvas>
+  </div>
+  <div class="card">
+    <div class="cardTitle"><span>Guilds (01 / 1d / Pr / Rf / dH / 0d)</span><span id="cVal1" class="statVal"></span></div>
+    <canvas id="ch1" class="chart" width="340" height="64"></canvas>
+  </div>
+  <div class="card">
+    <div class="cardTitle"><span>Reefs (Rf%, Mat%) · Cascade</span><span id="cVal2" class="statVal"></span></div>
+    <canvas id="ch2" class="chart" width="340" height="64"></canvas>
+  </div>
+
+  <div class="card">
+    <div class="cardTitle"><span>Snapshots &amp; World Seed</span><span id="snapMsg" class="statVal"></span></div>
+    <div class="row">
+      <select id="snapSel" style="flex:1;min-width:0"></select>
+      <button class="btn" id="btnLoadSnap">Load</button>
+      <button class="btn" id="btnRefSnap">↻</button>
+    </div>
+    <div class="row">
+      <input id="saveName" type="text" placeholder="snap_name.cfl (optional)" style="flex:1;min-width:0" />
+      <button class="btn" id="btnSaveSnap">Save .cfl</button>
+    </div>
+    <div class="row" style="padding-top:4px;border-top:1px solid var(--border)">
+      <select id="resetN"><option value="256">256² Fast</option><option value="512" selected>512² Flagship</option></select>
+      <select id="resetFnd"><option value="swimmer">Swimmer</option><option value="cell">De Novo C=1</option></select>
+      <input id="resetSeed" type="number" placeholder="seed" style="width:74px" />
+      <button class="btn" id="btnReset">Reset</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const glCanvas = document.getElementById('glCanvas');
+  const ovCanvas = document.getElementById('ovCanvas');
+  const ovCtx = ovCanvas.getContext('2d');
+  const gl = glCanvas.getContext('webgl2', { antialias: false, alpha: false, preserveDrawingBuffer: false });
+
+  const vsSrc = `#version 300 es
+  in vec2 aPos;
+  out vec2 vUv;
+  void main() { vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5); gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+  const fsSrc = `#version 300 es
+  precision highp float;
+  in vec2 vUv;
+  out vec4 fragColor;
+  uniform sampler2D uTex;
+  uniform vec2 uPan;
+  uniform float uZoom, uTexN;
+  uniform int uSmooth;
+  vec4 cubicW(float v) {
+    vec4 n = vec4(1.0, 2.0, 3.0, 4.0) - v;
+    vec4 s = n * n * n;
+    float x = s.x, y = s.y - 4.0*s.x, z = s.z - 4.0*s.y + 6.0*s.x, w = 6.0 - x - y - z;
+    return vec4(x, y, z, w) * (1.0 / 6.0);
+  }
+  vec4 sampleBicubic(sampler2D tex, vec2 uv) {
+    vec2 tc = uv * uTexN - 0.5;
+    vec2 fxy = fract(tc); tc -= fxy;
+    vec4 xc = cubicW(fxy.x), yc = cubicW(fxy.y);
+    vec4 c = tc.xxyy + vec2(-0.5, 1.5).xyxy;
+    vec4 s = vec4(xc.xz + xc.yw, yc.xz + yc.yw);
+    vec4 off = (c + vec4(xc.yw, yc.yw) / s) / uTexN;
+    vec4 s0 = texture(tex, fract(off.xz)), s1 = texture(tex, fract(off.yz));
+    vec4 s2 = texture(tex, fract(off.xw)), s3 = texture(tex, fract(off.yw));
+    return mix(mix(s3, s2, s.x/(s.x+s.y)), mix(s1, s0, s.x/(s.x+s.y)), s.z/(s.z+s.w));
+  }
+  void main() {
+    vec2 uv = fract((vUv - 0.5) / uZoom + 0.5 + uPan);
+    if (uSmooth == 1) fragColor = sampleBicubic(uTex, uv);
+    else fragColor = texture(uTex, (floor(uv * uTexN) + 0.5) / uTexN);
+  }`;
+
+  function compile(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    return sh;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+  gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+  const locPos = gl.getAttribLocation(prog, 'aPos');
+  gl.enableVertexAttribArray(locPos);
+  gl.vertexAttribPointer(locPos, 2, gl.FLOAT, false, 0, 0);
+
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+
+  const uPan = gl.getUniformLocation(prog, 'uPan');
+  const uZoom = gl.getUniformLocation(prog, 'uZoom');
+  const uTexN = gl.getUniformLocation(prog, 'uTexN');
+  const uSmooth = gl.getUniformLocation(prog, 'uSmooth');
+
+  const st = {
+    simN: 256, imgN: 256,
+    panX: 0, panY: 0, zoom: 1,
+    lens: 0, crisp: 0, smooth: 1,
+    food: 1, reef: 1, biome: 1,
+    stream: 'raw', runMode: 1,
+    selId: 0, follow: false,
+    orgs: [], selDetail: null,
+    hist: [], lastStep: -1,
+    dragging: false, dragMoved: false, lx: 0, ly: 0,
+    inflight: false, lastPollMs: 0,
+  };
+
+  function worldToScreen(wx, wy) {
+    const ux = wx / st.simN, uy = wy / st.simN;
+    let dx = ux - (0.5 + st.panX);
+    let dy = uy - (0.5 + st.panY);
+    dx -= Math.round(dx); dy -= Math.round(dy);
+    return [(dx * st.zoom + 0.5) * ovCanvas.width, (dy * st.zoom + 0.5) * ovCanvas.height];
+  }
+  function screenToWorld(cx, cy) {
+    const rect = ovCanvas.getBoundingClientRect();
+    const vx = (cx - rect.left) / rect.width;
+    const vy = (cy - rect.top) / rect.height;
+    let ux = ((vx - 0.5) / st.zoom + 0.5 + st.panX) % 1; if (ux < 0) ux += 1;
+    let uy = ((vy - 0.5) / st.zoom + 0.5 + st.panY) % 1; if (uy < 0) uy += 1;
+    return [ux * st.simN, uy * st.simN];
+  }
+
+  function renderGL() {
+    gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+    gl.uniform2f(uPan, st.panX, st.panY);
+    gl.uniform1f(uZoom, st.zoom);
+    gl.uniform1f(uTexN, st.imgN);
+    gl.uniform1i(uSmooth, st.smooth);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    drawOverlay();
+  }
+
+  function drawOverlay() {
+    ovCtx.clearRect(0, 0, ovCanvas.width, ovCanvas.height);
+    if (!st.selId) return;
+    const o = st.orgs.find(x => x.id === st.selId);
+    if (!o) return;
+    const [sx, sy] = worldToScreen(o.wx, o.wy);
+    const pxScale = st.zoom * (ovCanvas.width / st.simN);
+    const rad = Math.max(12, 16 * pxScale);
+    ovCtx.save();
+    // Draw live +/-15 deg 3-ray EyeSpot vision cone if creature has an expressed eye!
+    const ed = (st.selDetail && st.selDetail.id === o.id) ? st.selDetail.eye : null;
+    if (ed && ed.has && ed.R > 2 && Math.hypot(o.hx, o.hy) > 0.1) {
+      const [ex, ey] = worldToScreen(ed.wx, ed.wy);
+      const rPx = ed.R * pxScale;
+      const ang = Math.atan2(o.hy, o.hx);
+      const bioFwd = Math.abs(ed.in[1] || 0), bioLR = Math.abs(ed.in[0] || 0), foodLR = Math.abs(ed.in[3] || 0);
+      const hitBio = Math.max(bioFwd, bioLR);
+      ovCtx.fillStyle = hitBio > 0.15 ? `rgba(255,60,80,${0.08 + 0.18*hitBio})` : (foodLR > 0.1 ? `rgba(52,211,153,${0.08 + 0.18*foodLR})` : 'rgba(255,255,255,0.06)');
+      ovCtx.beginPath();
+      ovCtx.moveTo(ex, ey);
+      ovCtx.arc(ex, ey, rPx, ang - 0.26, ang + 0.26);
+      ovCtx.closePath();
+      ovCtx.fill();
+      const rays = [-0.26, 0.0, 0.26];
+      rays.forEach((da, idx) => {
+        const a = ang + da;
+        const glow = idx === 1 ? Math.max(bioFwd, ed.in[4] || 0) : Math.max(bioLR, foodLR);
+        ovCtx.strokeStyle = hitBio > 0.15 ? `rgba(255,90,110,${0.35 + 0.55*glow})` : `rgba(210,245,255,${0.25 + 0.6*glow})`;
+        ovCtx.lineWidth = idx === 1 ? 1.3 : 1.0;
+        ovCtx.setLineDash(idx === 1 ? [] : [3, 3]);
+        ovCtx.beginPath();
+        ovCtx.moveTo(ex, ey);
+        ovCtx.lineTo(ex + Math.cos(a) * rPx, ey + Math.sin(a) * rPx);
+        ovCtx.stroke();
+      });
+      ovCtx.setLineDash([]);
+    }
+    ovCtx.strokeStyle = st.follow ? '#14d8a4' : '#ffffff';
+    ovCtx.lineWidth = 1.8;
+    ovCtx.beginPath(); ovCtx.arc(sx, sy, rad, 0, Math.PI * 2); ovCtx.stroke();
+    if (Math.hypot(o.hx, o.hy) > 0.1) {
+      ovCtx.beginPath();
+      ovCtx.moveTo(sx, sy);
+      ovCtx.lineTo(sx + o.hx * (rad + 10), sy + o.hy * (rad + 10));
+      ovCtx.stroke();
+    }
+    ovCtx.fillStyle = 'rgba(6,10,16,0.78)';
+    ovCtx.fillRect(sx + rad + 4, sy - 10, 62, 16);
+    ovCtx.fillStyle = '#e4edf7';
+    ovCtx.font = '10px monospace';
+    ovCtx.fillText(`#${o.id} C${o.n_ch}H${o.n_hidden}`, sx + rad + 7, sy + 1);
+    ovCtx.restore();
+  }
+
+  function drawChart(id, series, maxYOverride) {
+    const c = document.getElementById(id);
+    const ctx = c.getContext('2d');
+    const W = c.width, H = c.height;
+    ctx.clearRect(0, 0, W, H);
+    const h = st.hist;
+    if (h.length < 2) return;
+    let maxY = maxYOverride || 1e-6;
+    if (!maxYOverride) {
+      for (const s of series) for (const pt of h) if (pt[s.k] > maxY) maxY = pt[s.k];
+      maxY *= 1.1;
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.beginPath(); ctx.moveTo(0, H * 0.5); ctx.lineTo(W, H * 0.5); ctx.stroke();
+    for (const s of series) {
+      ctx.strokeStyle = s.col;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let i = 0; i < h.length; i++) {
+        const x = (i / (h.length - 1)) * (W - 2) + 1;
+        const y = H - 2 - Math.min(1, Math.max(0, h[i][s.k] / maxY)) * (H - 4);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function updateInspector(d) {
+    const empty = document.getElementById('inspEmpty');
+    const body = document.getElementById('inspBody');
+    if (!d) {
+      empty.style.display = 'block'; body.style.display = 'none';
+      document.getElementById('selTag').textContent = st.selId ? `#${st.selId} (dead)` : 'None';
+      return;
+    }
+    empty.style.display = 'none'; body.style.display = 'flex';
+    document.getElementById('selTag').textContent = `Org #${d.id}`;
+    document.getElementById('iTitle').textContent = `Org #${d.id} (F${d.founder_id})`;
+    document.getElementById('iMeta').textContent = `G${d.gen} · age ${d.age} · C=${d.n_ch} H=${d.n_hidden}`;
+    document.getElementById('iKV').innerHTML = `
+      <div><span>Mass:</span> <b>${d.mass.toFixed(1)}</b> / ${d.peak_mass.toFixed(0)}</div>
+      <div><span>Speed:</span> <b>${d.speed.toFixed(3)}</b> px/st</div>
+      <div><span>theta_A:</span> <b>${d.theta_A.toFixed(2)}</b> · R=${d.R.toFixed(1)}</div>
+      <div><span>Flow/Rep:</span> <b>${d.flow_scale.toFixed(1)}</b> / ${d.rep_scale.toFixed(1)}</div>`;
+
+    const colMap = { Core:'var(--core)', Propulsor:'var(--prop)', Shell:'var(--shell)', EyeSpot:'var(--eye)', Gland:'var(--gland)', Ganglion:'var(--ganglion)' };
+    document.getElementById('iOrgans').innerHTML = d.organs.map(o => {
+      const col = (o.type === 'Gland' && o.rx_id === 4) ? 'var(--pred)' : (o.type === 'Gland' && o.rx_id === 5) ? 'var(--reef)' : (colMap[o.type] || '#ccc');
+      const lbl = o.type === 'Gland' ? `Gl:${o.rx.split(' ')[0]}` : o.type;
+      return `<tr>
+        <td>${o.c}</td>
+        <td><span class="swatch" style="background:${col}"></span>${lbl}</td>
+        <td>${(o.tf*100).toFixed(0)}%</td>
+        <td>${o.rings}r/${o.Rr.toFixed(2)}</td>
+        <td>${o.mu.toFixed(2)}</td>
+        <td>${o.a1>=0?'+':''}${o.a1.toFixed(1)}/${o.a2>=0?'+':''}${o.a2.toFixed(1)}</td>
+      </tr>`;
+    }).join('');
+
+    const outNames = ['Thrust', 'Turn', 'Bite', 'Reef', 'Bud'];
+    const brainRows = [];
+    for (let m = 0; m < 4; m++) {
+      const v = d.nn_out[m];
+      const pct = Math.round((v * 0.5 + 0.5) * 100);
+      const col = m === 2 ? 'var(--pred)' : m === 3 ? 'var(--reef)' : 'var(--prop)';
+      brainRows.push(`<div class="barWrap"><span style="width:42px;color:var(--muted)">${outNames[m]}</span><div class="barTrack"><div class="barFill" style="width:${pct}%;background:${col}"></div></div><span style="width:36px;text-align:right">${v>=0?'+':''}${v.toFixed(2)}</span></div>`);
+    }
+    for (let h = 0; h < d.nn_state.length; h++) {
+      const a = Math.tanh(d.nn_state[h]);
+      const pct = Math.round((a * 0.5 + 0.5) * 100);
+      brainRows.push(`<div class="barWrap"><span style="width:42px;color:var(--muted)">h${h} τ${d.tau[h].toFixed(0)}</span><div class="barTrack"><div class="barFill" style="width:${pct}%;background:var(--core)"></div></div><span style="width:36px;text-align:right">${a>=0?'+':''}${a.toFixed(2)}</span></div>`);
+    }
+    if (d.eye && d.eye.has) {
+      const wired = d.eye.w > 0.05;
+      const hdr = wired
+        ? `EyeSpot R=${d.eye.R.toFixed(0)}px · |W|=${d.eye.w.toFixed(1)} · brain drive ${Math.round(d.eye.share*100)}%`
+        : `EyeSpot R=${d.eye.R.toFixed(0)}px · unwired (|W|=${d.eye.w.toFixed(2)})`;
+      brainRows.push(`<div style="font-size:10px;color:${wired ? 'var(--eye)' : 'var(--muted)'};margin-top:4px;border-top:1px solid var(--border);padding-top:3px">${hdr}</div>`);
+      const eyeMeta = [
+        ['Bio L-R', d.eye.in[0], 'var(--pred)'],
+        ['Bio Fwd', d.eye.in[1], 'var(--pred)'],
+        ['Food LR', d.eye.in[3], 'var(--f0)'],
+        ['Reef',    d.eye.in[4], 'var(--reef)']
+      ];
+      for (const [nm, v, col] of eyeMeta) {
+        const pct = Math.round(((nm === 'Bio Fwd' || nm === 'Reef') ? v : (v * 0.5 + 0.5)) * 100);
+        brainRows.push(`<div class="barWrap"><span style="width:42px;color:var(--muted)">${nm}</span><div class="barTrack"><div class="barFill" style="width:${Math.max(0,Math.min(100,pct))}%;background:${col}"></div></div><span style="width:36px;text-align:right">${v>=0?'+':''}${v.toFixed(2)}</span></div>`);
+      }
+    }
+    document.getElementById('iBrain').innerHTML = brainRows.join('');
+  }
+
+  async function inflateZlib(u8) {
+    const ds = new DecompressionStream('deflate');
+    const w = ds.writable.getWriter();
+    w.write(u8); w.close();
+    const ab = await new Response(ds.readable).arrayBuffer();
+    return new Uint8Array(ab);
+  }
+
+  async function pollFrame() {
+    if (st.inflight) return;
+    st.inflight = true;
+    const tReq = performance.now();
+    try {
+      const fmt = (st.stream === 'raw') ? 'raw' : 'zlib';
+      const half = (st.stream === 'half') ? 1 : 0;
+      const url = `/api/frame?sel=${st.selId}&lens=${st.lens}&crisp=${st.crisp}&food=${st.food}&reef=${st.reef}&biome=${st.biome}&fmt=${fmt}&half=${half}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) return;
+      const ab = await res.arrayBuffer();
+      const dv = new DataView(ab);
+      const step = dv.getUint32(8, true);
+      const simN = dv.getUint32(12, true);
+      const imgN = dv.getUint32(16, true);
+      const imgFmt = dv.getUint32(20, true);
+      const imgBytes = dv.getUint32(24, true);
+      const nOrgs = dv.getUint32(28, true);
+      const selJsonBytes = dv.getUint32(32, true);
+      const runMode = dv.getUint32(36, true);
+      const backendId = dv.getUint32(40, true);
+      const totalKills = dv.getUint32(52, true);
+      const maxGen = dv.getUint32(56, true);
+      const seed = dv.getUint32(60, true);
+      const totalMass = dv.getFloat32(64, true);
+      const meanC = dv.getFloat32(68, true);
+      const meanH = dv.getFloat32(72, true);
+      const meanV = dv.getFloat32(76, true);
+      const matPct = dv.getFloat32(80, true);
+      const rfPct = dv.getFloat32(84, true);
+      const meanF0 = dv.getFloat32(88, true);
+      const meanF1 = dv.getFloat32(92, true);
+      const meanFdet = dv.getFloat32(96, true);
+      const sps = dv.getFloat32(100, true);
+      const compMs = dv.getFloat32(104, true);
+      const relDE = dv.getFloat32(108, true);
+      const pPct = dv.getUint32(112, true) / 10;
+      const sPct = dv.getUint32(116, true) / 10;
+      const ePct = dv.getUint32(120, true) / 10;
+      const glPct = dv.getUint32(124, true) / 10;
+      const g01 = dv.getUint32(132, true), g1d = dv.getUint32(136, true), g0d = dv.getUint32(140, true);
+      const gdH = dv.getUint32(144, true), gPr = dv.getUint32(148, true), gRf = dv.getUint32(152, true);
+      const maxC = dv.getUint32(156, true);
+
+      st.simN = simN; st.imgN = imgN; st.runMode = runMode;
+      let off = 164;
+      const orgs = [];
+      for (let i = 0; i < nOrgs; i++) {
+        orgs.push({
+          id: dv.getInt32(off, true), founder_id: dv.getInt32(off+4, true), gen: dv.getInt32(off+8, true),
+          n_ch: dv.getUint16(off+12, true), n_hidden: dv.getUint16(off+14, true),
+          rx: dv.getInt16(off+16, true), flags: dv.getUint16(off+18, true),
+          wx: dv.getFloat32(off+20, true), wy: dv.getFloat32(off+24, true),
+          hx: dv.getFloat32(off+28, true), hy: dv.getFloat32(off+32, true),
+          mass: dv.getFloat32(off+36, true), speed: dv.getFloat32(off+40, true),
+        });
+        off += 44;
+      }
+      st.orgs = orgs;
+
+      if (selJsonBytes > 0) {
+        const txt = new TextDecoder().decode(new Uint8Array(ab, off, selJsonBytes));
+        try { st.selDetail = JSON.parse(txt); } catch (_) { st.selDetail = null; }
+      } else {
+        st.selDetail = null;
+      }
+      off += selJsonBytes;
+
+      let rgba = new Uint8Array(ab, off, imgBytes);
+      if (imgFmt === 1) rgba = await inflateZlib(rgba);
+
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, imgN, imgN, 0, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+
+      if (st.follow && st.selId) {
+        const fo = orgs.find(x => x.id === st.selId);
+        if (fo) { st.panX = fo.wx / simN - 0.5; st.panY = fo.wy / simN - 0.5; }
+      }
+      renderGL();
+      updateInspector(st.selDetail);
+
+      // Update HUD
+      document.getElementById('hStep').textContent = step.toLocaleString();
+      document.getElementById('hN').textContent = nOrgs;
+      document.getElementById('hM').textContent = Math.round(totalMass);
+      document.getElementById('hC').textContent = `${meanC.toFixed(2)}(${maxC})`;
+      document.getElementById('hH').textContent = meanH.toFixed(2);
+      document.getElementById('hP').textContent = `${pPct.toFixed(0)}%`;
+      document.getElementById('hS').textContent = `${sPct.toFixed(0)}%`;
+      document.getElementById('hE').textContent = `${ePct.toFixed(0)}%`;
+      document.getElementById('hGl').textContent = `${glPct.toFixed(0)}%`;
+      document.getElementById('hG').textContent = maxGen;
+      document.getElementById('hK').textContent = totalKills;
+      document.getElementById('hRf').textContent = `${rfPct.toFixed(1)}%`;
+      document.getElementById('hDE').textContent = relDE.toExponential(1);
+      const bk = backendId === 1 ? 'Metal GPU' : (backendId === 2 ? 'CUDA GPU' : 'CPU');
+      document.getElementById('bBackend').textContent = `${bk} ${simN}² (s=${seed})`;
+      document.getElementById('bSps').textContent = `${sps.toFixed(1)} st/s`;
+      const rtt = performance.now() - tReq;
+      document.getElementById('bNet').textContent = `${(ab.byteLength/1024).toFixed(0)} KB · ${compMs.toFixed(1)}/${rtt.toFixed(0)}ms`;
+
+      if (step !== st.lastStep) {
+        st.lastStep = step;
+        st.hist.push({ step, N: nOrgs, C: meanC, H: meanH, g01, g1d, gPr, gRf, gdH, g0d, rf: rfPct, mat: matPct, f0: meanF0*100 });
+        if (st.hist.length > 240) st.hist.shift();
+        document.getElementById('cVal0').textContent = `N=${nOrgs} C=${meanC.toFixed(2)} H=${meanH.toFixed(2)}`;
+        document.getElementById('cVal1').textContent = `01:${g01} 1d:${g1d} Pr:${gPr} Rf:${gRf}`;
+        document.getElementById('cVal2').textContent = `Rf=${rfPct.toFixed(1)}% Mat=${matPct.toFixed(1)}%`;
+        drawChart('ch0', [{k:'N',col:'#38bdf8'},{k:'C',col:'#14d8a4'},{k:'H',col:'#ffffff'}], 0);
+        drawChart('ch1', [{k:'g01',col:'#34d399'},{k:'g1d',col:'#8c4dff'},{k:'gPr',col:'#ff2436'},{k:'gRf',col:'#f59e0b'}], 0);
+        drawChart('ch2', [{k:'mat',col:'#d97706'},{k:'rf',col:'#ffb81c'},{k:'f0',col:'#34d399'}], 40);
+      }
+    } catch (_) {
+    } finally {
+      st.inflight = false;
+    }
+  }
+
+  function loop() {
+    const now = performance.now();
+    const minInterval = (st.runMode === 4) ? 140 : (st.runMode === 0 ? 180 : 40);
+    if (now - st.lastPollMs >= minInterval) {
+      st.lastPollMs = now;
+      pollFrame();
+    }
+    requestAnimationFrame(loop);
+  }
+
+  // Camera Pan/Zoom & Click-to-Inspect
+  ovCanvas.addEventListener('pointerdown', e => {
+    st.dragging = true; st.dragMoved = false; st.lx = e.clientX; st.ly = e.clientY;
+    ovCanvas.classList.add('dragging'); ovCanvas.setPointerCapture(e.pointerId);
+  });
+  ovCanvas.addEventListener('pointermove', e => {
+    if (!st.dragging) return;
+    const dx = e.clientX - st.lx, dy = e.clientY - st.ly;
+    if (Math.hypot(dx, dy) > 3) st.dragMoved = true;
+    if (st.dragMoved) {
+      const rect = ovCanvas.getBoundingClientRect();
+      st.panX -= (dx / rect.width) / st.zoom;
+      st.panY -= (dy / rect.height) / st.zoom;
+      st.follow = false; updateFollowBadge();
+      renderGL();
+    }
+    st.lx = e.clientX; st.ly = e.clientY;
+  });
+  ovCanvas.addEventListener('pointerup', e => {
+    ovCanvas.classList.remove('dragging');
+    if (st.dragging && !st.dragMoved) {
+      const [wx, wy] = screenToWorld(e.clientX, e.clientY);
+      let best = null, bestD = 26 / st.zoom;
+      for (const o of st.orgs) {
+        let dx = o.wx - wx, dy = o.wy - wy;
+        if (dx > st.simN/2) dx -= st.simN; if (dx < -st.simN/2) dx += st.simN;
+        if (dy > st.simN/2) dy -= st.simN; if (dy < -st.simN/2) dy += st.simN;
+        const d = Math.hypot(dx, dy);
+        if (d < bestD) { bestD = d; best = o; }
+      }
+      if (best) { st.selId = best.id; pollFrame(); }
+    }
+    st.dragging = false;
+  });
+  ovCanvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.18 : (1 / 1.18);
+    st.zoom = Math.max(1, Math.min(12, st.zoom * factor));
+    document.getElementById('bZoom').textContent = `${st.zoom.toFixed(1)}×`;
+    renderGL();
+  }, { passive: false });
+
+  function updateFollowBadge() {
+    const b = document.getElementById('bFollow');
+    const active = Boolean(st.follow && st.selId);
+    b.style.display = active ? 'inline-flex' : 'none';
+    document.getElementById('bFollowId').textContent = st.selId;
+    const fb = document.getElementById('btnFollowSel');
+    if (fb) {
+      fb.classList.toggle('active', active);
+      fb.textContent = active ? 'Following' : 'Follow';
+    }
+  }
+
+  // Controls Wiring
+  document.querySelectorAll('.modeBtn').forEach(btn => btn.addEventListener('click', async () => {
+    document.querySelectorAll('.modeBtn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    await fetch(`/api/control?mode=${btn.dataset.mode}`);
+    pollFrame();
+  }));
+  document.getElementById('btnStep').addEventListener('click', async () => {
+    document.querySelectorAll('.modeBtn').forEach(b => b.classList.toggle('active', b.dataset.mode === 'pause'));
+    await fetch('/api/control?step=1');
+    setTimeout(pollFrame, 40);
+  });
+  document.getElementById('chkCrisp').addEventListener('change', e => { st.crisp = e.target.checked ? 1 : 0; pollFrame(); });
+  document.getElementById('chkSmooth').addEventListener('change', e => { st.smooth = e.target.checked ? 1 : 0; renderGL(); });
+  document.getElementById('streamSel').addEventListener('change', e => { st.stream = e.target.value; pollFrame(); });
+  document.querySelectorAll('.lensBtn').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('.lensBtn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    st.lens = parseInt(btn.dataset.lens, 10); pollFrame();
+  }));
+  [['slFood','vFood','food'], ['slReef','vReef','reef'], ['slBiome','vBiome','biome']].forEach(([sl, vl, key]) => {
+    document.getElementById(sl).addEventListener('input', e => {
+      st[key] = parseFloat(e.target.value);
+      document.getElementById(vl).textContent = st[key].toFixed(2);
+      pollFrame();
+    });
+  });
+  document.getElementById('btnResetCam').addEventListener('click', () => {
+    st.zoom = 1; st.panX = 0; st.panY = 0; st.follow = false;
+    document.getElementById('bZoom').textContent = '1.0×'; updateFollowBadge(); renderGL();
+  });
+  document.getElementById('btnFollowSel').addEventListener('click', () => {
+    if (!st.selId) return;
+    st.follow = !st.follow;
+    if (st.follow && st.zoom < 3) { st.zoom = 4; document.getElementById('bZoom').textContent = '4.0×'; }
+    updateFollowBadge(); pollFrame();
+  });
+  document.getElementById('btnUnfollow').addEventListener('click', () => { st.follow = false; updateFollowBadge(); });
+  document.getElementById('btnClearSel').addEventListener('click', () => { st.selId = 0; st.follow = false; updateFollowBadge(); updateInspector(null); renderGL(); });
+
+  async function refreshSnapshots() {
+    const res = await fetch('/api/snapshots');
+    const data = await res.json();
+    const sel = document.getElementById('snapSel');
+    sel.innerHTML = (data.files || []).map(f => `<option value="${f.name}">${f.name} (${(f.bytes/1e6).toFixed(1)}M)</option>`).join('');
+  }
+  document.getElementById('btnRefSnap').addEventListener('click', refreshSnapshots);
+  document.getElementById('btnLoadSnap').addEventListener('click', async () => {
+    const name = document.getElementById('snapSel').value;
+    if (!name) return;
+    document.getElementById('snapMsg').textContent = 'Loading…';
+    const res = await fetch(`/api/load?name=${encodeURIComponent(name)}`);
+    const d = await res.json();
+    document.getElementById('snapMsg').textContent = d.ok ? `Loaded t=${d.step}` : 'Load failed';
+    st.hist = []; st.selId = 0; st.follow = false; updateFollowBadge();
+    pollFrame();
+  });
+  document.getElementById('btnSaveSnap').addEventListener('click', async () => {
+    const nm = document.getElementById('saveName').value.trim();
+    const res = await fetch(`/api/save?name=${encodeURIComponent(nm)}`);
+    const d = await res.json();
+    document.getElementById('snapMsg').textContent = d.ok ? `Saved ${d.name}` : 'Save failed';
+    refreshSnapshots();
+  });
+  document.getElementById('btnReset').addEventListener('click', async () => {
+    const N = document.getElementById('resetN').value;
+    const fnd = document.getElementById('resetFnd').value;
+    const sd = document.getElementById('resetSeed').value.trim();
+    const res = await fetch(`/api/reset?N=${N}&founder=${fnd}&seed=${encodeURIComponent(sd)}`);
+    const d = await res.json();
+    document.getElementById('snapMsg').textContent = d.ok ? `Reset ${d.N}² s=${d.seed}` : 'Error';
+    st.hist = []; st.selId = 0; st.follow = false; updateFollowBadge();
+    pollFrame();
+  });
+
+  refreshSnapshots();
+  pollFrame();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,29 @@
+# Compiled binaries & build artifacts
+/exp19_cfl
+/exp19_cfl_hd128
+/bench_metal_64
+/bench_metal_128
+/cfl_server
+/cfl_cuda
+*.o
+*.dSYM/
+
+# Simulation replays, snapshots, frames, and media
+results/*.alife
+results/*.alife.gz
+results/*.cfl
+results/*.cfl.tmp
+results/*.ppm
+results/*.json
+results/*.mp4
+
+# Checkpoint directories and completion markers
+ckpt_*/
+DONE
+
+# Cluster manifest / local clutter
+__pycache__/
+*.pyc
+.DS_Store
+*.swp
+*~
