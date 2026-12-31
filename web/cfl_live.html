@@ -19,6 +19,7 @@
     --gland: #8c4dff;
     --pred: #ff2436;
     --ganglion: #f472b6;
+    --toxin: #a3e635;
     --reef: #f59e0b;
     --f0: #34d399;
     --f1: #60a5fa;
@@ -305,6 +306,7 @@
       <div><span class="swatch" style="background:var(--gland)"></span>Metab Gland</div>
       <div><span class="swatch" style="background:var(--pred)"></span>Predator Jaw</div>
       <div><span class="swatch" style="background:var(--ganglion)"></span>Ganglion (Brain)</div>
+      <div><span class="swatch" style="background:var(--toxin)"></span>Toxin / Ink Plume</div>
       <div><span class="swatch" style="background:var(--f0)"></span>F0/F1 Wisps</div>
       <div><span class="swatch" style="background:var(--reef)"></span>Coral Reef B</div>
     </div>
@@ -555,7 +557,7 @@
       <div><span>theta_A:</span> <b>${d.theta_A.toFixed(2)}</b> · R=${d.R.toFixed(1)}</div>
       <div><span>Flow/Rep:</span> <b>${d.flow_scale.toFixed(1)}</b> / ${d.rep_scale.toFixed(1)}</div>`;
 
-    const colMap = { Core:'var(--core)', Propulsor:'var(--prop)', Shell:'var(--shell)', EyeSpot:'var(--eye)', Gland:'var(--gland)', Ganglion:'var(--ganglion)' };
+    const colMap = { Core:'var(--core)', Propulsor:'var(--prop)', Shell:'var(--shell)', EyeSpot:'var(--eye)', Gland:'var(--gland)', Ganglion:'var(--ganglion)', Toxin:'var(--toxin)' };
     document.getElementById('iOrgans').innerHTML = d.organs.map(o => {
       const col = (o.type === 'Gland' && o.rx_id === 4) ? 'var(--pred)' : (o.type === 'Gland' && o.rx_id === 5) ? 'var(--reef)' : (colMap[o.type] || '#ccc');
       const lbl = o.type === 'Gland' ? `Gl:${o.rx.split(' ')[0]}` : o.type;
@@ -569,12 +571,14 @@
       </tr>`;
     }).join('');
 
-    const outNames = ['Thrust', 'Turn', 'Bite', 'Reef', 'Bud'];
+    const outNames = ['Thrust', 'Turn', 'Bite', 'Reef', 'Bud', 'Ink'];
     const brainRows = [];
-    for (let m = 0; m < 4; m++) {
+    const showHeads = [0, 1, 2, 3];
+    if (d.nn_out && d.nn_out.length >= 6) showHeads.push(5);
+    for (const m of showHeads) {
       const v = d.nn_out[m];
       const pct = Math.round((v * 0.5 + 0.5) * 100);
-      const col = m === 2 ? 'var(--pred)' : m === 3 ? 'var(--reef)' : 'var(--prop)';
+      const col = m === 2 ? 'var(--pred)' : m === 3 ? 'var(--reef)' : m === 5 ? 'var(--toxin)' : 'var(--prop)';
       brainRows.push(`<div class="barWrap"><span style="width:42px;color:var(--muted)">${outNames[m]}</span><div class="barTrack"><div class="barFill" style="width:${pct}%;background:${col}"></div></div><span style="width:36px;text-align:right">${v>=0?'+':''}${v.toFixed(2)}</span></div>`);
     }
     for (let h = 0; h < d.nn_state.length; h++) {
@@ -594,8 +598,9 @@
         ['Food LR', d.eye.in[3], 'var(--f0)'],
         ['Reef',    d.eye.in[4], 'var(--reef)']
       ];
+      if (d.eye.in.length >= 6) eyeMeta.push(['Ink Fwd', d.eye.in[5], 'var(--toxin)']);
       for (const [nm, v, col] of eyeMeta) {
-        const pct = Math.round(((nm === 'Bio Fwd' || nm === 'Reef') ? v : (v * 0.5 + 0.5)) * 100);
+        const pct = Math.round(((nm === 'Bio Fwd' || nm === 'Reef' || nm === 'Ink Fwd') ? v : (v * 0.5 + 0.5)) * 100);
         brainRows.push(`<div class="barWrap"><span style="width:42px;color:var(--muted)">${nm}</span><div class="barTrack"><div class="barFill" style="width:${Math.max(0,Math.min(100,pct))}%;background:${col}"></div></div><span style="width:36px;text-align:right">${v>=0?'+':''}${v.toFixed(2)}</span></div>`);
       }
     }

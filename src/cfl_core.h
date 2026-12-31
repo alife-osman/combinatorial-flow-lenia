@@ -32,8 +32,8 @@ extern "C" {
 #define CFL_MAX_CH       12    // ch 0 = Core, ch 1..11 = ecologically regulated modular organs
 #define CFL_MAX_H        8     // expandable CTRNN hidden neurons
 #define CFL_BASE_H       2     // baseline recurrent core (zero W_dir bypass; extra H > 2 taxed)
-#define CFL_N_IN         16    // 0..8 Core/proprioceptive, 9..13 EyeSpot, 14=F1, 15=Fdet
-#define CFL_N_OUT        5     // fixed organ-gated motor bus
+#define CFL_N_IN         18    // 0..8 Core/proprioceptive, 9..13 EyeSpot, 14=F1, 15=Fdet, 16=local T_nk, 17=Eye T_fwd
+#define CFL_N_OUT        6     // 0=Thrust, 1=Turn, 2=Bite, 3=Reef, 4=Bud, 5=Toxin/Ink u_tox
 #define CFL_N_GLAND_RX   6     // 0:F0->F1, 1:F1->Fdet, 2:F0->Fdet, 3:Fdet->H, 4:Pred, 5:Reef
 #define CFL_MAX_WISPS    144
 
@@ -43,6 +43,7 @@ extern "C" {
 #define CFL_G_F1         4.0   // Intermediate metabolite
 #define CFL_G_FDET       1.5   // Detritus / carrion
 #define CFL_G_B          0.045 // Persistent biofilm / calcified coral reef matrix (low mineral enthalpy -> affordable structural reef)
+#define CFL_G_TOX        1.0   // Secreted toxin / squid-ink plume (paid 1:1 from biomass, decays 100% -> Heat H!)
 
 typedef enum {
     ORG_CORE      = 0,
@@ -50,9 +51,37 @@ typedef enum {
     ORG_SHELL     = 2,
     ORG_EYESPOT   = 3,
     ORG_GLAND     = 4,
-    ORG_GANGLION  = 5
+    ORG_GANGLION  = 5,
+    ORG_TOXIN     = 6
 } CflOrganType;
-#define CFL_N_ORG_TYPES 6
+#define CFL_N_ORG_TYPES 7
+
+typedef enum {
+    SHOCK_NONE   = 0,
+    SHOCK_BLEACH = 1,  // Localized quadrant reef bleaching (6x lam_B_reef)
+    SHOCK_STORM  = 2,  // Super-Storm high-shear gyre current burst (2.5x u_bg)
+    SHOCK_UPWELL = 3   // Iso-energetic F1/Fdet marine-snow upwelling in Trench/Gyre
+} CflShockType;
+
+static inline int cfl_eval_shock(int step, unsigned int seed, bool enable_shocks,
+                                 int shock_period, int shock_dur, int *out_quad) {
+    if (out_quad) *out_quad = -1;
+    if (!enable_shocks || shock_period <= 0 || shock_dur <= 0 || step < shock_period) return SHOCK_NONE;
+    int ep = step / shock_period;
+    uint32_t h = ((uint32_t)ep * 2654435761u) ^ ((uint32_t)seed * 2246822519u) ^ 0x9E3779B9u;
+    h ^= (h >> 16);
+    h *= 0x85EBCA6Bu;
+    h ^= (h >> 13);
+    int span = shock_period - shock_dur;
+    int off = (span > 200) ? (int)(h % (uint32_t)(span - 100)) + 50 : 0;
+    int local = step - ep * shock_period;
+    if (local >= off && local < off + shock_dur) {
+        int stype = 1 + (int)((h >> 8) % 3u);
+        if (out_quad) *out_quad = (int)((h >> 12) & 3u);
+        return stype;
+    }
+    return SHOCK_NONE;
+}
 
 typedef enum {
     RX_F0_TO_F1   = 0,  // Fast low-yield fermentation (rate 0.264, yield 1.10/mol)
@@ -311,6 +340,21 @@ typedef struct {
     int   bleach_period;       // 35000  steps between bleaching episodes
     int   bleach_dur;          // 4000   duration of each bleaching episode
     float bleach_mult;         // 5.0f   weathering multiplier inside bleached quadrant
+
+    // v3.0 Phase 2: ORG_TOXIN chemical warfare & Aperiodic Selective Shocks (CFLSNAP1 v7)
+    bool  enable_toxin;        // true   contact venom + CTRNN-gated kin-immune ink/toxin plumes
+    float mu_toxin;            // 0.016f basal tissue upkeep for ORG_TOXIN
+    float kappa_tox;           // 0.060f CTRNN-gated u_tox plume secretion rate (1:1 from Core -> T)
+    float D_tox;               // 0.045f fast ink/toxin plume diffusion
+    float lam_tox;             // 0.045f fast ink/toxin decay (100% -> Heat H)
+    float lam_venom;           // 0.65f  pre-bite contact venom burn against unarmored hunters
+    float lam_plume_dmg;       // 0.18f  non-kin chemical burn inside toxin plume
+    float tox_max;             // 1.0f   max local toxin concentration
+    bool  enable_shocks;       // true   aperiodic selective shocks (Bleach / Storm / Upwelling)
+    int   shock_period;        // 32000  base epoch length (first shock in epoch >= 1)
+    int   shock_dur;           // 4000   duration of each shock episode
+    float storm_mult;          // 2.5f   gyre current multiplier during SHOCK_STORM
+    float upwell_frac;         // 0.45f  iso-energetic F0->F1/Fdet upwelling fraction during SHOCK_UPWELL
 } CflParams;
 
 typedef struct {
@@ -353,6 +397,9 @@ typedef struct {
     float *F0_eff, *F1_eff, *Fdet_eff;
     float *B;                // Persistent biofilm / coral matrix [0, B_max]
     float *B_wall_gx, *B_wall_gy; // Precomputed grad(max(0, B - B_wall_thresh))
+    float *T, *T_next;       // Diffusing kin-immune toxin / squid-ink plume field [0, tox_max]
+    float *T_k0, *T_k0_next; // Mass-weighted kin_tag[0] * T for exact kin immunity
+    float *T_k1, *T_k1_next; // Mass-weighted kin_tag[1] * T for exact kin immunity
 
     // Static physical biome fields (N x N)
     float *w_gyre, *w_shallows, *w_trench;

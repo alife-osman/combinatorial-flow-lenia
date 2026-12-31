@@ -19,6 +19,7 @@
     --gland: #8c4dff;
     --pred: #ff2436;
     --ganglion: #f472b6;
+    --toxin: #a3e635;
     --reef: #f59e0b;
     --f0: #34d399;
     --f1: #60a5fa;
@@ -387,6 +388,7 @@
       <div><span class="swatch" style="background:var(--gland)"></span>Metabolic Gland</div>
       <div><span class="swatch" style="background:var(--pred)"></span>Predator Gland</div>
       <div><span class="swatch" style="background:var(--ganglion)"></span>Ganglion (Brain)</div>
+      <div><span class="swatch" style="background:var(--toxin)"></span>Toxin / Ink Plume</div>
       <div><span class="swatch" style="background:var(--f0)"></span>F0 Wisps / F1</div>
       <div><span class="swatch" style="background:var(--reef)"></span>Coral Reef B</div>
     </div>
@@ -437,7 +439,7 @@
   // uT0: r=Core/2.5, g=Prop/2.5, b=F0, a=B(Reef)
   // uT1: r=Lineage,  g=F1,       b=Shell/2.0, a=Eye/1.5
   // uT2: r=Fdet,     g=Gland/2.0, b=PredGland/2.0, a=BiomeZ [0=Trench, 0.5=Gyre, 1=Shallows]
-  // uT3: r=Ganglion/1.5 (16-ch replays; 0 for 12-ch replays)
+  // uT3: r=Ganglion/1.5, g=ORG_TOXIN/1.5, b=ToxinPlume*2 (16-ch replays; 0 for 12-ch replays)
   const fsSrc = `#version 300 es
   precision highp float;
   in vec2 vUv;
@@ -514,7 +516,7 @@
     vec4 b = sampleTex(uT1, fract(uv));
     vec4 c = sampleTex(uT2, fract(uv));
     vec4 d = sampleTex(uT3, fract(uv));
-    return a.r + a.g + b.b + b.a + c.g + d.r;
+    return a.r + a.g + b.b + b.a + c.g + d.r + d.g;
   }
 
   void main() {
@@ -537,8 +539,10 @@
     float pred     = t2.b;
     float bioZ     = t2.a;
     float ganglion = t3.r;
+    float toxin    = t3.g;
+    float plume    = t3.b;
 
-    float bodyM = core + prop + shell + eye + gland + ganglion;
+    float bodyM = core + prop + shell + eye + gland + ganglion + toxin;
     vec3 col = vec3(0.015, 0.025, 0.042);
 
     if (uLens == 0) {
@@ -557,6 +561,10 @@
         float rVis = smoothstep(0.03, 0.70, reef);
         col = mix(col, vec3(0.42, 0.28, 0.14) + vec3(0.30, 0.20, 0.08) * smoothstep(0.35, 0.85, reef), rVis * 0.85);
       }
+      if (plume > 0.015) {
+        float pVis = smoothstep(0.015, 0.70, plume) * 0.55;
+        col = mix(col, vec3(0.48, 0.78, 0.14), pVis);
+      }
 
       float nonPredGl = max(0.0, gland - pred);
       if (uCrisp == 1) {
@@ -568,7 +576,8 @@
         float wPr = pow(max(0.0, pred * 1.90), 1.45);
         float wE  = pow(max(0.0, eye * 2.20), 1.45);
         float wGn = pow(max(0.0, ganglion * 1.90), 1.45);
-        float wSum = wC + wP + wS + wG + wPr + wE + wGn + 1e-5;
+        float wTx = pow(max(0.0, toxin * 1.90), 1.45);
+        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + 1e-5;
 
         vec3 baseHue = (
           vec3(0.08, 0.85, 0.64) * wC  +   // Core: emerald-teal
@@ -577,7 +586,8 @@
           vec3(0.55, 0.30, 1.00) * wG  +   // Metabolic gland: deep violet
           vec3(1.00, 0.14, 0.21) * wPr +   // Predator gland: pure crimson red
           vec3(1.00, 1.00, 1.00) * wE  +   // EyeSpot: bright white photoreceptor
-          vec3(0.96, 0.45, 0.71) * wGn     // Ganglion: soft rose-pink brain tissue
+          vec3(0.96, 0.45, 0.71) * wGn +   // Ganglion: soft rose-pink brain tissue
+          vec3(0.64, 0.90, 0.21) * wTx     // Toxin: vivid chartreuse-lime venom gland
         ) / wSum;
 
         float fill   = smoothstep(0.045, 0.115, bodyM);
@@ -604,7 +614,8 @@
         float wPr = pow(max(0.0, pred * 1.95), 1.35);
         float wE  = pow(max(0.0, eye * 2.30), 1.35);
         float wGn = pow(max(0.0, ganglion * 1.90), 1.35);
-        float wSum = wC + wP + wS + wG + wPr + wE + wGn + 1e-5;
+        float wTx = pow(max(0.0, toxin * 1.90), 1.35);
+        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + 1e-5;
         vec3 domHue = (
           vec3(0.08, 0.85, 0.64) * wC  +   // Core: emerald-teal
           vec3(0.17, 0.51, 1.00) * wP  +   // Propulsor: electric blue
@@ -612,10 +623,11 @@
           vec3(0.55, 0.30, 1.00) * wG  +   // Metabolic gland: deep violet
           vec3(1.00, 0.14, 0.21) * wPr +   // Predator gland: pure crimson red
           vec3(1.00, 1.00, 1.00) * wE  +   // EyeSpot: bright white photoreceptor
-          vec3(0.96, 0.45, 0.71) * wGn     // Ganglion: soft rose-pink brain tissue
+          vec3(0.96, 0.45, 0.71) * wGn +   // Ganglion: soft rose-pink brain tissue
+          vec3(0.64, 0.90, 0.21) * wTx     // Toxin: vivid chartreuse-lime venom gland
         ) / wSum;
         // Subtle internal compartment boundary accent where two organs meet (zero harsh plastic rim!)
-        float maxW = max(max(max(wC, wP), max(wS, wG)), max(max(wPr, wE), wGn));
+        float maxW = max(max(max(wC, wP), max(wS, wG)), max(max(wPr, wE), max(wGn, wTx)));
         float seam = clamp((wSum - maxW) / (maxW + 0.04), 0.0, 1.0) * smoothstep(0.06, 0.22, bodyM);
         float lum = pow(clamp(bodyM * 1.10, 0.0, 1.0), 0.72);
         vec3 orgCol = domHue * (0.28 + 0.88 * lum);
@@ -630,6 +642,7 @@
       col += vec3(0.10, 0.90, 0.50) * f0;
       col += vec3(0.12, 0.45, 0.95) * f1 * 0.85;
       col += vec3(0.95, 0.48, 0.08) * fdet * 0.85;
+      col = mix(col, vec3(0.64, 0.92, 0.18), smoothstep(0.015, 0.65, plume) * 0.72);
       col += vec3(0.85, 0.75, 0.65) * smoothstep(0.25, 0.85, reef) * 0.45;
       float edge = smoothstep(0.04, 0.25, bodyM);
       col = mix(col, vec3(1.0), edge * 0.35);

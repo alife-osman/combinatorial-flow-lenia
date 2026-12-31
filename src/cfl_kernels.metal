@@ -48,6 +48,7 @@ struct CflMetalCfg {
     uint step_count;
     uint enable_pde_mitosis;
     uint T_mat;
+    float u_bg_scale;
 };
 
 struct CflMetalKernelSpec {
@@ -528,19 +529,19 @@ kernel void k_stepA_dust_and_mass(
 
     bool any_sh_ch = false;
     bool any_rf_ch = false;
-    bool any_gang_ch = false;
+    bool any_soft_ch = false;
     for (uint c = 1u; c < n_ch; c++) {
         if (!m.organ_expressed[c]) continue;
         if (m.organ_type[c] == 2u) any_sh_ch = true;
         if (m.organ_type[c] == 4u && m.gland_rx[c] == 5) any_rf_ch = true;
-        if (m.organ_type[c] == 5u) any_gang_ch = true;
+        if (m.organ_type[c] == 5u || m.organ_type[c] == 6u) any_soft_ch = true;
     }
 
     for (uint idx = tid; idx < ttot; idx += tg_size) {
         float ml = 0.0f;
         float mp = 0.0f;
         float msh = 0.0f;
-        float mgang = 0.0f;
+        float msoft_disc = 0.0f;
         for (uint c = 0u; c < n_ch; c++) {
             if (!m.organ_expressed[c]) continue;
             device float *ac = buf_A + (slot * CFL_MAX_CH + c) * ttot;
@@ -560,7 +561,8 @@ kernel void k_stepA_dust_and_mass(
             } else {
                 mp += a;
                 if (tp == 2u) { msh += a; acc_shl = neumaier_add(acc_shl, a); }
-                else if (tp == 5u) { mgang += a; acc_gang = neumaier_add(acc_gang, a); }
+                else if (tp == 5u) { msoft_disc += 0.85f * a; acc_gang = neumaier_add(acc_gang, a); }
+                else if (tp == 6u) { msoft_disc += 0.65f * a; }
                 else if (tp == 4u && m.gland_rx[c] == 4) acc_prd = neumaier_add(acc_prd, a);
                 else if (tp == 4u && m.gland_rx[c] == 5) acc_rf  = neumaier_add(acc_rf, a);
             }
@@ -569,7 +571,7 @@ kernel void k_stepA_dust_and_mass(
         buf_M_loc[slot * ttot + idx] = ml;
         buf_M_own[slot * ttot + idx] = m_own_px;
         if (any_sh_ch) buf_M_sh[slot * ttot + idx] = msh;
-        if (any_gang_ch) buf_M_gang[slot * ttot + idx] = mgang;
+        if (any_soft_ch) buf_M_gang[slot * ttot + idx] = msoft_disc;
         if (m_own_px > 0.0f) {
             uint x = idx % T, y = idx / T;
             lminx = min(lminx, x); lmaxx = max(lmaxx, x);
@@ -615,7 +617,7 @@ kernel void k_stepA_dust_and_mass(
     }
 
     if (tid == 0) {
-        m.has_shell = (any_sh_ch ? 1u : 0u) | (any_rf_ch ? 2u : 0u) | (any_gang_ch ? 4u : 0u);
+        m.has_shell = (any_sh_ch ? 1u : 0u) | (any_rf_ch ? 2u : 0u) | (any_soft_ch ? 4u : 0u);
         m.min_x = s_minx[0]; m.max_x = s_maxx[0];
         m.min_y = s_miny[0]; m.max_y = s_maxy[0];
         float m_loc_tot = s_loc[0].x + s_loc[0].y;
@@ -1288,8 +1290,8 @@ kernel void k_steric_pre(
         float mj = buf_M_own[j * ttot + nidx];
         if (mj <= 1e-8f) continue;
         float msh_j = (nb.has_shell & 1u) ? buf_M_sh[j * ttot + nidx] : 0.0f;
-        float mgang_j = (nb.has_shell & 4u) ? buf_M_gang[j * ttot + nidx] : 0.0f;
-        float mj_solid = max(0.0f, (mj - mgang_j) + 0.15f * mgang_j);
+        float msoft_disc_j = (nb.has_shell & 4u) ? buf_M_gang[j * ttot + nidx] : 0.0f;
+        float mj_solid = max(0.0f, mj - msoft_disc_j);
         float mj_col = max(0.0f, mj_solid - col_thresh);
         if (nb_info.is_kin) {
             o_kin += mj;
@@ -1735,8 +1737,8 @@ kernel void k_flow_disp_core(
             float sc = max_disp / sqrt(d2_swim);
             dx_swim_rel *= sc; dy_swim_rel *= sc;
         }
-        float dx = dx_swim_rel + dt_vc.x + dt * w_u_bg_x[wi];
-        float dy = dy_swim_rel + dt_vc.y + dt * w_u_bg_y[wi];
+        float dx = dx_swim_rel + dt_vc.x + dt * cfg.u_bg_scale * w_u_bg_x[wi];
+        float dy = dy_swim_rel + dt_vc.y + dt * cfg.u_bg_scale * w_u_bg_y[wi];
         float d2_tot = dx * dx + dy * dy;
         float hard_cap = 1.90f;
         if (d2_tot > hard_cap * hard_cap) {
@@ -1871,8 +1873,8 @@ kernel void k_flow_disp_other(
         float sc = max_disp / sqrt(d2_swim);
         dx_swim_rel *= sc; dy_swim_rel *= sc;
     }
-    float dx = dx_swim_rel + dt_vc.x + dt * w_u_bg_x[wi];
-    float dy = dy_swim_rel + dt_vc.y + dt * w_u_bg_y[wi];
+    float dx = dx_swim_rel + dt_vc.x + dt * cfg.u_bg_scale * w_u_bg_x[wi];
+    float dy = dy_swim_rel + dt_vc.y + dt * cfg.u_bg_scale * w_u_bg_y[wi];
     float d2_tot = dx * dx + dy * dy;
     float hard_cap = 1.90f;
     if (d2_tot > hard_cap * hard_cap) {

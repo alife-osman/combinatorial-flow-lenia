@@ -75,7 +75,7 @@ static double  g_last_step_ms = 0.0;
 // Reusable compositor scratch buffers (protected by g_comp_mtx on HTTP thread)
 static pthread_mutex_t g_comp_mtx = PTHREAD_MUTEX_INITIALIZER;
 static float   *g_cCore = NULL, *g_cProp = NULL, *g_cShell = NULL, *g_cEye = NULL;
-static float   *g_cGland = NULL, *g_cPred = NULL, *g_cGang = NULL, *g_cM = NULL, *g_cLin = NULL;
+static float   *g_cGland = NULL, *g_cPred = NULL, *g_cGang = NULL, *g_cTox = NULL, *g_cM = NULL, *g_cLin = NULL;
 static int      g_comp_N = 0;
 static uint8_t *g_rgba_buf = NULL;
 static size_t   g_rgba_cap = 0;
@@ -278,7 +278,7 @@ static void *sim_thread_main(void *arg) {
 static void ensure_comp_buffers(int N) {
     if (g_comp_N == N) return;
     free(g_cCore); free(g_cProp); free(g_cShell); free(g_cEye);
-    free(g_cGland); free(g_cPred); free(g_cGang); free(g_cM); free(g_cLin);
+    free(g_cGland); free(g_cPred); free(g_cGang); free(g_cTox); free(g_cM); free(g_cLin);
     size_t tot = (size_t)N * (size_t)N;
     g_cCore  = calloc(tot, sizeof(float));
     g_cProp  = calloc(tot, sizeof(float));
@@ -287,6 +287,7 @@ static void ensure_comp_buffers(int N) {
     g_cGland = calloc(tot, sizeof(float));
     g_cPred  = calloc(tot, sizeof(float));
     g_cGang  = calloc(tot, sizeof(float));
+    g_cTox   = calloc(tot, sizeof(float));
     g_cM     = calloc(tot, sizeof(float));
     g_cLin   = calloc(tot, sizeof(float));
     g_comp_N = N;
@@ -364,6 +365,7 @@ static const char *organ_type_str(CflOrganType t) {
         case ORG_EYESPOT:   return "EyeSpot";
         case ORG_GLAND:     return "Gland";
         case ORG_GANGLION:  return "Ganglion";
+        case ORG_TOXIN:     return "Toxin";
         default:            return "Unknown";
     }
 }
@@ -425,17 +427,17 @@ static size_t format_selected_org_json(const CflWorld *w, int sel_id, char *out,
         "\"hx\":%.3f,\"hy\":%.3f,\"pain\":%.3f,"
         "\"R\":%.2f,\"flow_scale\":%.2f,\"rep_scale\":%.2f,\"theta_A\":%.3f,\"kin\":[%.3f,%.3f],"
         "\"eye\":{\"has\":%d,\"wx\":%.2f,\"wy\":%.2f,\"R\":%.1f,\"w\":%.2f,\"drv\":%.2f,\"share\":%.2f,"
-        "\"in\":[%.3f,%.3f,%.3f,%.3f,%.3f]},"
-        "\"n_ch\":%d,\"n_hidden\":%d,\"nn_out\":[%.3f,%.3f,%.3f,%.3f,%.3f],\"nn_state\":[",
+        "\"in\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f]},"
+        "\"n_ch\":%d,\"n_hidden\":%d,\"nn_out\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],\"nn_state\":[",
         o->id, o->parent_id, o->founder_id, o->generation, o->age,
         tot_m, o->peak_mass, o->last_speed, o->com_wx, o->com_wy,
         o->heading_x, o->heading_y, o->pain_accum,
         o->genome.R, o->genome.flow_scale, o->genome.rep_scale, o->genome.theta_A,
         o->genome.kin_tag[0], o->genome.kin_tag[1],
         has_eye, o->eye_com_wx, o->eye_com_wy, R_eye, eye_w, eye_drv, eye_share,
-        o->nn_in[9], o->nn_in[10], o->nn_in[11], o->nn_in[12], o->nn_in[13],
+        o->nn_in[9], o->nn_in[10], o->nn_in[11], o->nn_in[12], o->nn_in[13], o->nn_in[17],
         o->genome.n_ch, o->genome.brain.n_hidden,
-        o->nn_out[0], o->nn_out[1], o->nn_out[2], o->nn_out[3], o->nn_out[4]);
+        o->nn_out[0], o->nn_out[1], o->nn_out[2], o->nn_out[3], o->nn_out[4], o->nn_out[5]);
 
     int H = o->genome.brain.n_hidden;
     for (int h = 0; h < H && pos + 32 < cap; h++) {
@@ -496,6 +498,7 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
     memset(g_cGland, 0, (size_t)tot * sizeof(float));
     memset(g_cPred,  0, (size_t)tot * sizeof(float));
     memset(g_cGang,  0, (size_t)tot * sizeof(float));
+    memset(g_cTox,   0, (size_t)tot * sizeof(float));
     memset(g_cM,     0, (size_t)tot * sizeof(float));
     memset(g_cLin,   0, (size_t)tot * sizeof(float));
 
@@ -509,7 +512,7 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
         if (!o->alive) continue;
 
         double om = 0.0;
-        bool hp = false, hs = false, he = false, hg = false, hpr = false, hrf = false, hgn = false;
+        bool hp = false, hs = false, he = false, hg = false, hpr = false, hrf = false, hgn = false, htx = false;
         bool has_rx[6] = {false, false, false, false, false, false};
         int primary_rx = -1;
         float best_rx_tf = -1.0f;
@@ -522,6 +525,7 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
             else if (tp == ORG_SHELL) hs = true;
             else if (tp == ORG_EYESPOT) he = true;
             else if (tp == ORG_GANGLION) hgn = true;
+            else if (tp == ORG_TOXIN) htx = true;
             else if (tp == ORG_GLAND) {
                 hg = true;
                 if (rx >= 0 && rx < 6) {
@@ -539,7 +543,8 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
                          (tp == ORG_PROPULSOR) ? g_cProp :
                          (tp == ORG_SHELL) ? g_cShell :
                          (tp == ORG_EYESPOT) ? g_cEye :
-                         (tp == ORG_GANGLION) ? g_cGang : g_cGland;
+                         (tp == ORG_GANGLION) ? g_cGang :
+                         (tp == ORG_TOXIN) ? g_cTox : g_cGland;
             bool is_pred_gl = (tp == ORG_GLAND && rx == RX_PRED);
             float lin_v = (float)((o->founder_id * 37) % 97 + 1) / 98.0f;
 
@@ -576,7 +581,7 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
         for (int r = 0; r < 6; r++) if (has_rx[r]) guild_cnt[r]++;
 
         if (n_orgs < CFL_MAX_ORGS) {
-            uint16_t flg = (hp ? 1u : 0u) | (hs ? 2u : 0u) | (he ? 4u : 0u) | (hpr ? 8u : 0u) | (hrf ? 16u : 0u) | (hgn ? 32u : 0u);
+            uint16_t flg = (hp ? 1u : 0u) | (hs ? 2u : 0u) | (he ? 4u : 0u) | (hpr ? 8u : 0u) | (hrf ? 16u : 0u) | (hgn ? 32u : 0u) | (htx ? 64u : 0u);
             org_list[n_orgs++] = (CflLiveOrgSummary){
                 o->id, o->founder_id, o->generation,
                 (uint16_t)o->genome.n_ch, (uint16_t)o->genome.brain.n_hidden,
@@ -620,8 +625,8 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
     for (int y = 0; y < img_N; y++) {
         uint8_t *out_row = g_rgba_buf + (size_t)y * (size_t)img_N * 4u;
         for (int x = 0; x < img_N; x++) {
-            float core = 0, prop = 0, shell = 0, eye = 0, gland = 0, pred = 0, gang = 0, lin = 0;
-            float f0 = 0, f1 = 0, fdet = 0, reef = 0, bioZ = 0;
+            float core = 0, prop = 0, shell = 0, eye = 0, gland = 0, pred = 0, gang = 0, tox = 0, lin = 0;
+            float f0 = 0, f1 = 0, fdet = 0, reef = 0, plume = 0, bioZ = 0;
             if (ds == 1) {
                 int wi = y * N + x;
                 core  = clamp01(g_cCore[wi]  / 2.5f);
@@ -631,11 +636,13 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
                 gland = clamp01(g_cGland[wi] / 2.0f);
                 pred  = clamp01(g_cPred[wi]  / 2.0f);
                 gang  = clamp01(g_cGang[wi]  / 1.5f);
+                tox   = clamp01(g_cTox[wi]   / 1.5f);
                 lin   = g_cLin[wi];
                 f0    = clamp01(w->F0[wi]);
                 f1    = clamp01(w->F1[wi]);
                 fdet  = clamp01(w->Fdet[wi]);
                 reef  = clamp01(w->B[wi]);
+                plume = clamp01(w->T[wi] * 2.0f);
                 bioZ  = clamp01(0.5f * w->w_gyre[wi] + w->w_shallows[wi]);
             } else {
                 float max_m = -1.0f;
@@ -650,10 +657,12 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
                         gland += g_cGland[wi];
                         pred  += g_cPred[wi];
                         gang  += g_cGang[wi];
+                        tox   += g_cTox[wi];
                         f0    += w->F0[wi];
                         f1    += w->F1[wi];
                         fdet  += w->Fdet[wi];
                         reef  += w->B[wi];
+                        plume += w->T[wi];
                         bioZ  += 0.5f * w->w_gyre[wi] + w->w_shallows[wi];
                         if (g_cM[wi] > max_m) { max_m = g_cM[wi]; lin = g_cLin[wi]; }
                     }
@@ -665,14 +674,16 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
                 gland = clamp01(gland * inv_ds2 / 2.0f);
                 pred  = clamp01(pred  * inv_ds2 / 2.0f);
                 gang  = clamp01(gang  * inv_ds2 / 1.5f);
+                tox   = clamp01(tox   * inv_ds2 / 1.5f);
                 f0    = clamp01(f0    * inv_ds2);
                 f1    = clamp01(f1    * inv_ds2);
                 fdet  = clamp01(fdet  * inv_ds2);
                 reef  = clamp01(reef  * inv_ds2);
+                plume = clamp01(plume * inv_ds2 * 2.0f);
                 bioZ  = clamp01(bioZ  * inv_ds2);
             }
 
-            float bodyM = core + prop + shell + eye + gland + gang;
+            float bodyM = core + prop + shell + eye + gland + gang + tox;
             float r = 0.015f, g = 0.025f, b = 0.042f;
 
             if (lens == 0) {
@@ -703,12 +714,19 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
                     g += (rg - g) * rVis;
                     b += (rb - b) * rVis;
                 }
+                if (plume > 0.015f) {
+                    // Translucent diffusing chartreuse-indigo ink/toxin mist
+                    float pVis = smoothstepf(0.015f, 0.70f, plume) * 0.55f;
+                    r += (0.48f - r) * pVis;
+                    g += (0.78f - g) * pVis;
+                    b += (0.14f - b) * pVis;
+                }
                 if (bodyM > 0.012f) {
                     float nonPredGl = (gland > pred) ? (gland - pred) : 0.0f;
                     // Fast transcendental-free organ sharpening (~x^1.38 smooth, x^1.50 crisp)
                     float c_s = core * 1.15f,      p_s = prop * 1.35f,      s_s = shell * 1.55f;
                     float g_s = nonPredGl * 1.50f, pr_s = pred * 1.95f,     e_s = eye * 2.30f;
-                    float gn_s = gang * 1.90f;
+                    float gn_s = gang * 1.90f,     tx_s = tox * 1.90f;
                     float wC  = (c_s  > 1e-4f) ? (crisp ? c_s  * sqrtf(c_s)  : c_s  * (0.25f + 0.75f * sqrtf(c_s)))  : 0.0f;
                     float wP  = (p_s  > 1e-4f) ? (crisp ? p_s  * sqrtf(p_s)  : p_s  * (0.25f + 0.75f * sqrtf(p_s)))  : 0.0f;
                     float wS  = (s_s  > 1e-4f) ? (crisp ? s_s  * sqrtf(s_s)  : s_s  * (0.25f + 0.75f * sqrtf(s_s)))  : 0.0f;
@@ -716,10 +734,11 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
                     float wPr = (pr_s > 1e-4f) ? (crisp ? pr_s * sqrtf(pr_s) : pr_s * (0.25f + 0.75f * sqrtf(pr_s))) : 0.0f;
                     float wE  = (e_s  > 1e-4f) ? (crisp ? e_s  * sqrtf(e_s)  : e_s  * (0.25f + 0.75f * sqrtf(e_s)))  : 0.0f;
                     float wGn = (gn_s > 1e-4f) ? (crisp ? gn_s * sqrtf(gn_s) : gn_s * (0.25f + 0.75f * sqrtf(gn_s))) : 0.0f;
-                    float invS = 1.0f / (wC + wP + wS + wG + wPr + wE + wGn + 1e-5f);
-                    float hr = (0.08f*wC + 0.17f*wP + 1.00f*wS + 0.55f*wG + 1.00f*wPr + 1.00f*wE + 0.96f*wGn) * invS;
-                    float hg = (0.85f*wC + 0.51f*wP + 0.72f*wS + 0.30f*wG + 0.14f*wPr + 1.00f*wE + 0.45f*wGn) * invS;
-                    float hb = (0.64f*wC + 1.00f*wP + 0.11f*wS + 1.00f*wG + 0.21f*wPr + 1.00f*wE + 0.71f*wGn) * invS;
+                    float wTx = (tx_s > 1e-4f) ? (crisp ? tx_s * sqrtf(tx_s) : tx_s * (0.25f + 0.75f * sqrtf(tx_s))) : 0.0f;
+                    float invS = 1.0f / (wC + wP + wS + wG + wPr + wE + wGn + wTx + 1e-5f);
+                    float hr = (0.08f*wC + 0.17f*wP + 1.00f*wS + 0.55f*wG + 1.00f*wPr + 1.00f*wE + 0.96f*wGn + 0.64f*wTx) * invS;
+                    float hg = (0.85f*wC + 0.51f*wP + 0.72f*wS + 0.30f*wG + 0.14f*wPr + 1.00f*wE + 0.45f*wGn + 0.90f*wTx) * invS;
+                    float hb = (0.64f*wC + 1.00f*wP + 0.11f*wS + 1.00f*wG + 0.21f*wPr + 1.00f*wE + 0.71f*wGn + 0.21f*wTx) * invS;
 
                     if (crisp) {
                         float fill = smoothstepf(0.045f, 0.115f, bodyM);
@@ -733,8 +752,8 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
                         g += (clamp01(og_ + eg) - g) * fill;
                         b += (clamp01(ob_ + eg) - b) * fill;
                     } else {
-                        float wSum = wC + wP + wS + wG + wPr + wE + wGn;
-                        float maxW = fmaxf(fmaxf(fmaxf(wC, wP), fmaxf(wS, wG)), fmaxf(fmaxf(wPr, wE), wGn));
+                        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx;
+                        float maxW = fmaxf(fmaxf(fmaxf(wC, wP), fmaxf(wS, wG)), fmaxf(fmaxf(wPr, wE), fmaxf(wGn, wTx)));
                         float seam = clamp01((wSum - maxW) / (maxW + 0.04f)) * smoothstepf(0.06f, 0.22f, bodyM);
                         float bm_c = clamp01(bodyM * 1.10f);
                         float lum  = 0.55f * sqrtf(bm_c) + 0.45f * bm_c;
@@ -765,6 +784,10 @@ static size_t build_live_frame(int sel_id, const RenderOpts *ro) {
                     r += hr * lum;
                     g += hg * lum;
                     b += hb * lum;
+                }
+                if (plume > 0.015f) {
+                    float pv = smoothstepf(0.015f, 0.65f, plume) * 0.72f;
+                    r += (0.64f - r) * pv; g += (0.92f - g) * pv; b += (0.18f - b) * pv;
                 }
                 float rv = smoothstepf(0.25f, 0.85f, reef) * 0.28f;
                 r += (0.75f - r) * rv; g += (0.64f - g) * rv; b += (0.42f - b) * rv;
@@ -1312,7 +1335,7 @@ int main(int argc, char **argv) {
     if (g_world) { cfl_destroy(g_world); g_world = NULL; }
     pthread_mutex_unlock(&g_sim_mtx);
     free(g_cCore); free(g_cProp); free(g_cShell); free(g_cEye);
-    free(g_cGland); free(g_cPred); free(g_cGang); free(g_cM); free(g_cLin);
+    free(g_cGland); free(g_cPred); free(g_cGang); free(g_cTox); free(g_cM); free(g_cLin);
     free(g_rgba_buf); free(g_z_buf); free(g_pkt_buf); free(g_html_cache);
     return 0;
 }

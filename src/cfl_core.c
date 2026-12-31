@@ -495,13 +495,28 @@ CflParams cfl_default_params(int N, unsigned int seed) {
     p.col_max_frac = 0.35f;
     p.gape_floor = 0.72f;
     p.reef_cover_cap = 7.0f;
-    p.mu_ganglion = 0.004f;
+    p.mu_ganglion = 0.0028f;
     p.ganglion_m_target = 8.0f;
     p.mitosis_asym_eps = 1.6e-3f;
     p.enable_bleaching = false;
     p.bleach_period = 35000;
     p.bleach_dur = 4000;
-    p.bleach_mult = 5.0f;
+    p.bleach_mult = 5.5f;
+
+    // v3.0 Phase 2: ORG_TOXIN chemical warfare & Aperiodic Selective Shocks (CFLSNAP1 v7)
+    p.enable_toxin = true;
+    p.mu_toxin = 0.016f;
+    p.kappa_tox = 0.060f;
+    p.D_tox = 0.060f;
+    p.lam_tox = 0.18f;   // dt=0.15 -> half-life ~25 steps (crisp 10-25px trails, zero acid dead zones!)
+    p.lam_venom = 0.65f;
+    p.lam_plume_dmg = 0.18f;
+    p.tox_max = 1.0f;
+    p.enable_shocks = true;
+    p.shock_period = 32000;
+    p.shock_dur = 4000;
+    p.storm_mult = 2.5f;
+    p.upwell_frac = 0.45f;
 
     return p;
 }
@@ -552,6 +567,11 @@ void cfl_apply_hd_scale(CflParams *p, float scale) {
     p->mu_eye           *= inv_s;
     p->mu_gland         *= inv_s;
     p->mu_ganglion      *= inv_s;
+    p->mu_toxin         *= inv_s;
+    p->kappa_tox        *= inv_s;
+    p->D_tox            *= s;
+    p->lam_tox          *= inv_s;
+    p->lam_plume_dmg    *= inv_s;
     p->mu_ch            *= s;
     p->mu_ch_quad       *= s;
     p->mu_H             *= s;
@@ -559,6 +579,8 @@ void cfl_apply_hd_scale(CflParams *p, float scale) {
     p->c_bite           *= inv_s;
     p->bleach_period     = (int)lroundf((float)p->bleach_period * s);
     p->bleach_dur        = (int)lroundf((float)p->bleach_dur * s);
+    p->shock_period      = (int)lroundf((float)p->shock_period * s);
+    p->shock_dur         = (int)lroundf((float)p->shock_dur * s);
 }
 
 static KernelSpec make_gauss_kernel(float R_rel, float rr, float rw, float mu, float sig, float h) {
@@ -672,6 +694,17 @@ static CflOrganSpec make_default_organ(CflOrganType type, bool calibrated_swimme
         o.target_frac = 0.10f;
         o.init_angle  = 0.0f;
         o.init_radius = 0.45f;
+    } else if (type == ORG_TOXIN) {
+        o.k_self      = make_gauss_kernel(0.60f, 0.18f, 0.26f, 0.18f, 0.14f, 1.05f);
+        o.k_from_core = make_gauss_kernel(0.88f, 0.44f, 0.24f, 0.24f, 0.16f, 1.30f);
+        o.k_to_core   = make_gauss_kernel(0.80f, 0.40f, 0.20f, 0.25f, 0.15f, 0.0f); // Strictly 0!
+        o.h_from_prop = 0.35f;  // posterior/lateral defensive venom sacs & ink gland
+        o.h_bilat     = 0.45f;
+        o.asym_a1     = -0.20f;
+        o.dev_mass_thresh = 24.0f;
+        o.target_frac = 0.10f;
+        o.init_angle  = (float)M_PI;
+        o.init_radius = 0.60f;
     }
     return o;
 }
@@ -727,17 +760,26 @@ void cfl_org_gland_efficiency(const CflOrg *org, float alpha, float out_eff[CFL_
 }
 
 // Shared basal-F0 proteome competition: ALL expressed digestive/predation glands compete with basal F0!
-// Pure C=1/C=2 keep 1.00x; RX_PRED gets 1.80x weight (obligate hunting); RX_REEF gets 0.00x (already pays mu_gland+mu_ch+kappa_sec).
+// Pure C=1/C=2 keep 1.00x; RX_PRED enforces an obligate >=0.25 commitment floor (blocks 5% mini-jaw omnivore exploit!);
+// RX_REEF gets 0.05x (already pays mu_gland+mu_ch+kappa_sec).
 float cfl_org_basal_efficiency(const CflOrg *org, float alpha) {
     float w_gland = 0.0f;
+    float w_pred  = 0.0f;
     for (int c = 1; c < org->genome.n_ch; c++) {
         if (!org->organ_expressed[c] || org->genome.organs[c].type != ORG_GLAND) continue;
         int rx = org->genome.organs[c].gland_rx;
         float w = org->genome.organs[c].target_frac;
         if (w < 0.01f) w = 0.01f;
-        if (rx == RX_PRED) w *= 1.56f;
-        else if (rx == RX_REEF) w *= 0.05f;
-        w_gland += w;
+        if (rx == RX_PRED) {
+            w_pred += w;
+        } else {
+            if (rx == RX_REEF) w *= 0.05f;
+            w_gland += w;
+        }
+    }
+    if (w_pred > 0.0f) {
+        if (w_pred < 0.25f) w_pred = 0.25f; // Obligate predator commitment floor: blocks tiny 5% mini-jaw F0 freeloading!
+        w_gland += 1.56f * w_pred;
     }
     if (w_gland <= 1e-6f) return 1.0f;
     const float w_basal = 0.72f;
@@ -817,7 +859,7 @@ static void init_zero_mean_ganglion_neuron(CflGenome *g, int h, uint32_t *rng) {
     g->brain.tau[h] = rng ? clampf(6.0f * expf(0.6f * cfl_randn(rng)), 1.5f, 40.0f) : 8.0f;
     g->brain.bias_h[h] = 0.0f;
     for (int j = 0; j < CFL_N_IN; j++) {
-        if (j >= 9 && j <= 13) {
+        if ((j >= 9 && j <= 13) || j == 17) {
             g->brain.W_in[h][j] = (has_eye && rng) ? (0.20f * cfl_randn(rng)) : 0.0f;
         } else {
             g->brain.W_in[h][j] = rng ? (0.20f * cfl_randn(rng)) : 0.0f;
@@ -833,14 +875,17 @@ static void init_zero_mean_ganglion_neuron(CflGenome *g, int h, uint32_t *rng) {
 }
 
 static void gate_unexpressed_synapses(CflGenome *g) {
-    bool has_eye  = genome_has_organ_type(g, ORG_EYESPOT);
-    bool has_prop = genome_has_organ_type(g, ORG_PROPULSOR);
+    bool has_eye   = genome_has_organ_type(g, ORG_EYESPOT);
+    bool has_prop  = genome_has_organ_type(g, ORG_PROPULSOR);
     bool has_gland = genome_has_organ_type(g, ORG_GLAND);
+    bool has_toxin = genome_has_organ_type(g, ORG_TOXIN);
     // v1.6: strictly zero stateless W_dir bypass (100% sensorimotor control flows through recurrent H!)
     memset(g->brain.W_dir, 0, sizeof(g->brain.W_dir));
     if (!has_eye) {
-        for (int h = 0; h < g->brain.n_hidden; h++)
+        for (int h = 0; h < g->brain.n_hidden; h++) {
             for (int j = 9; j <= 13; j++) g->brain.W_in[h][j] = 0.0f;
+            g->brain.W_in[h][17] = 0.0f;
+        }
     }
     if (!has_prop) {
         for (int m = 0; m <= 1; m++) {
@@ -853,6 +898,10 @@ static void gate_unexpressed_synapses(CflGenome *g) {
             g->brain.bias_out[m] = 0.0f;
             for (int h = 0; h < g->brain.n_hidden; h++) g->brain.W_out[m][h] = 0.0f;
         }
+    }
+    if (!has_toxin) {
+        g->brain.bias_out[5] = 0.0f;
+        for (int h = 0; h < g->brain.n_hidden; h++) g->brain.W_out[5][h] = 0.0f;
     }
 }
 
@@ -894,6 +943,13 @@ void cfl_add_organ(CflGenome *g, CflOrganType type, uint32_t *rng) {
         if (g->brain.n_hidden < CFL_MAX_H && g->brain.n_hidden < CFL_BASE_H + n_gang) {
             int h = g->brain.n_hidden++;
             init_zero_mean_ganglion_neuron(g, h, rng);
+        }
+    } else if (!had_type && type == ORG_TOXIN) {
+        // Silent at rest (below 0.25 deadzone) until pain / EyeSpot / ganglion synapses wire tactical firing!
+        g->brain.bias_out[5] = -0.80f;
+        if (rng && g->brain.n_hidden > 0) {
+            int h_tox = (g->brain.n_hidden > CFL_BASE_H) ? CFL_BASE_H : 0;
+            g->brain.W_out[5][h_tox] = 0.40f * cfl_randn(rng);
         }
     } else if (!had_type && rng && type == ORG_EYESPOT) {
         // Wire optic weights onto an existing neuron (preferring h >= CFL_BASE_H if ORG_GANGLION exists, else least-used h=0..1)
@@ -1125,8 +1181,9 @@ void cfl_mutate_genome(CflGenome *g, const CflParams *p, uint32_t *rng) {
 
     // 1. Macro-structural mutations (constant per-birth rates, decoupled from Drake scaling!)
     if (g->n_ch < CFL_MAX_CH && cfl_rand01(rng) < p->p_add_organ) {
-        int pick = 1 + (int)(cfl_rand01(rng) * (float)(CFL_N_ORG_TYPES - 1));
-        if (pick >= CFL_N_ORG_TYPES) pick = CFL_N_ORG_TYPES - 1;
+        int n_types = p->enable_toxin ? CFL_N_ORG_TYPES : (int)ORG_TOXIN;
+        int pick = 1 + (int)(cfl_rand01(rng) * (float)(n_types - 1));
+        if (pick >= n_types) pick = n_types - 1;
         cfl_add_organ(g, (CflOrganType)pick, rng);
     }
     if (g->n_ch > 1 && g->n_ch < CFL_MAX_CH && cfl_rand01(rng) < p->p_dup_organ) {
@@ -1369,6 +1426,9 @@ CflWorld *cfl_create(const CflParams *params) {
     w->F0_eff = alloc_f32(wtot); w->F1_eff = alloc_f32(wtot); w->Fdet_eff = alloc_f32(wtot);
     w->B = alloc_f32(wtot);
     w->B_wall_gx = alloc_f32(wtot); w->B_wall_gy = alloc_f32(wtot);
+    w->T = alloc_f32(wtot); w->T_next = alloc_f32(wtot);
+    w->T_k0 = alloc_f32(wtot); w->T_k0_next = alloc_f32(wtot);
+    w->T_k1 = alloc_f32(wtot); w->T_k1_next = alloc_f32(wtot);
 
     w->w_gyre = alloc_f32(wtot); w->w_shallows = alloc_f32(wtot); w->w_trench = alloc_f32(wtot);
     w->u_bg_x = alloc_f32(wtot); w->u_bg_y = alloc_f32(wtot);
@@ -1453,6 +1513,9 @@ void cfl_destroy(CflWorld *w) {
     free(w->F0_next); free(w->F1_next); free(w->Fdet_next);
     free(w->F0_eff); free(w->F1_eff); free(w->Fdet_eff);
     free(w->B); free(w->B_wall_gx); free(w->B_wall_gy);
+    free(w->T); free(w->T_next);
+    free(w->T_k0); free(w->T_k0_next);
+    free(w->T_k1); free(w->T_k1_next);
     free(w->w_gyre); free(w->w_shallows); free(w->w_trench);
     free(w->u_bg_x); free(w->u_bg_y);
     free(w->Mw); free(w->Mw_sh); free(w->Mw_nonkin_tmp);
@@ -1498,14 +1561,15 @@ double cfl_total_biomass(const CflWorld *w) {
 double cfl_total_energy(const CflWorld *w) {
     int wtot = w->p.N * w->p.N;
     double e_bio = CFL_G_A * cfl_total_biomass(w);
-    double sf0 = 0.0, sf1 = 0.0, sfd = 0.0, sb = 0.0;
+    double sf0 = 0.0, sf1 = 0.0, sfd = 0.0, sb = 0.0, stox = 0.0;
     for (int i = 0; i < wtot; i++) {
-        sf0 += (double)w->F0[i];
-        sf1 += (double)w->F1[i];
-        sfd += (double)w->Fdet[i];
-        sb  += (double)w->B[i];
+        sf0  += (double)w->F0[i];
+        sf1  += (double)w->F1[i];
+        sfd  += (double)w->Fdet[i];
+        sb   += (double)w->B[i];
+        stox += (double)w->T[i];
     }
-    return e_bio + CFL_G_F0 * sf0 + CFL_G_F1 * sf1 + CFL_G_FDET * sfd + CFL_G_B * sb;
+    return e_bio + CFL_G_F0 * sf0 + CFL_G_F1 * sf1 + CFL_G_FDET * sfd + CFL_G_B * sb + CFL_G_TOX * stox;
 }
 
 void cfl_reset_ledger(CflWorld *w) {
@@ -2043,6 +2107,13 @@ static void org_step_ctrnn(const CflWorld *w, CflOrg *org) {
     in[8] = org->has_heading ? tanhf(2.0f * (org->dipole_dist / (0.55f * org->genome.R * hs + 1e-4f) - 1.0f)) : 0.0f;
     in[14] = (w->p.enable_food && w->p.enable_cascade) ? clampf(w->F1[cwi], 0.0f, 1.0f) : 0.0f;
     in[15] = w->p.enable_food ? clampf(w->Fdet[cwi], 0.0f, 1.0f) : 0.0f;
+    // Local non-kin toxin concentration (100% kin-immune via winner-take-all T_k0/T_k1!)
+    if (w->p.enable_toxin && w->T[cwi] > 1e-5f) {
+        float dk0 = w->T_k0[cwi] - org->genome.kin_tag[0];
+        float dk1 = w->T_k1[cwi] - org->genome.kin_tag[1];
+        float dkin2 = w->p.delta_kin * w->p.delta_kin;
+        in[16] = (dk0 * dk0 + dk1 * dk1 > dkin2) ? tanhf(4.0f * w->T[cwi]) : 0.0f;
+    }
 
     // Directional EyeSpot optics (strictly gated on expressed ORG_EYESPOT + defined heading!)
     double m_eye = 0.0;
@@ -2058,11 +2129,12 @@ static void org_step_ctrnn(const CflWorld *w, CflOrg *org) {
         float biome_opt = w->p.enable_biomes ? (1.0f - 0.65f * w->w_trench[ewi]) : 1.0f;
         float b_ex = w->p.enable_reef ? fmaxf(0.0f, w->B[ewi] - w->p.B_wall_thresh) : 0.0f;
         float reef_occ  = 1.0f / (1.0f + 3.0f * b_ex);
-        float R_eye = w->p.eye_R_max * ((float)m_eye / ((float)m_eye + 2.5f * hs2)) * biome_opt * reef_occ;
+        float ink_occ   = w->p.enable_toxin ? (1.0f / (1.0f + 4.0f * w->T[ewi])) : 1.0f;
+        float R_eye = w->p.eye_R_max * ((float)m_eye / ((float)m_eye + 2.5f * hs2)) * biome_opt * reef_occ * ink_occ;
 
         float base_ang = atan2f(org->heading_y, org->heading_x);
         const float cone_ang[3] = { -0.26f, 0.0f, +0.26f }; // Tight +/-15 deg visual fan (eliminates 24-px blind gaps!)
-        float bio_c[3] = {0, 0, 0}, food_c[3] = {0, 0, 0}, reef_center = 0.0f;
+        float bio_c[3] = {0, 0, 0}, food_c[3] = {0, 0, 0}, reef_center = 0.0f, tox_center = 0.0f;
         const int n_steps = 4;
         for (int k = 0; k < 3; k++) {
             float ca = cosf(base_ang + cone_ang[k]), sa = sinf(base_ang + cone_ang[k]);
@@ -2078,6 +2150,9 @@ static void org_step_ctrnn(const CflWorld *w, CflOrg *org) {
                 if (w->p.enable_reef && w->B[swi] > w->p.B_wall_thresh) {
                     wall_occ *= 1.0f / (1.0f + 2.5f * (w->B[swi] - w->p.B_wall_thresh));
                 }
+                if (w->p.enable_toxin && w->T[swi] > 1e-4f) {
+                    wall_occ *= 1.0f / (1.0f + 3.0f * w->T[swi]);
+                }
                 // Subtract own mass if sample falls inside own tile
                 int ltx = (sx - org->ox) & maskN, lty = (sy - org->oy) & maskN;
                 float own_here = 0.0f;
@@ -2092,11 +2167,12 @@ static void org_step_ctrnn(const CflWorld *w, CflOrg *org) {
                 bio_c[k]  += wt * wall_occ * non_self;
                 food_c[k] += wt * wall_occ * Fpref[swi];
                 if (k == 1 && w->p.enable_reef) reef_center += wt * w->B[swi];
+                if (k == 1 && w->p.enable_toxin) tox_center += wt * w->T[swi];
                 wsum += wt;
             }
             if (wsum > 0.0f) {
                 bio_c[k] /= wsum; food_c[k] /= wsum;
-                if (k == 1) reef_center /= wsum;
+                if (k == 1) { reef_center /= wsum; tox_center /= wsum; }
             }
         }
         in[9]  = tanhf(6.0f * (bio_c[0] - bio_c[2])); // Opponent-stereo left-vs-right biomass gradient
@@ -2104,6 +2180,7 @@ static void org_step_ctrnn(const CflWorld *w, CflOrg *org) {
         in[11] = tanhf(2.0f * (bio_c[0] + bio_c[2])); // Peripheral flank density (full invertible 3-ch basis!)
         in[12] = tanhf(12.0f * (food_c[0] - food_c[2]));
         in[13] = tanhf(2.0f * reef_center);
+        in[17] = tanhf(4.0f * tox_center);             // Forward ink/toxin cloud visibility
     }
 
     memcpy(org->nn_in, in, sizeof(in));
@@ -2165,11 +2242,11 @@ static void org_step_ctrnn(const CflWorld *w, CflOrg *org) {
     if (extra_H > 0 || n_syn > 0) {
         double m_core = cfl_org_ch_mass(org, 0);
         if (m_core > 1e-6) {
-            // Tiered neural upkeep: light for H=3..4 interneurons, quadratic O(H^2) barrier for H >= 5!
+            // Tiered neural upkeep: light for 1st ganglion (H=3), quadratic O(H^2) barrier for H >= 5!
             double h_rate = 0.0;
-            if (extra_H == 1)      h_rate = 0.0004;
-            else if (extra_H == 2) h_rate = 0.0012;
-            else if (extra_H > 2)  h_rate = 0.0012 + 0.0040 * (double)(extra_H - 2) * (double)(extra_H - 2);
+            if (extra_H == 1)      h_rate = 0.00025;
+            else if (extra_H == 2) h_rate = 0.0010;
+            else if (extra_H > 2)  h_rate = 0.0010 + 0.0040 * (double)(extra_H - 2) * (double)(extra_H - 2);
             double h_scale = (double)w->p.mu_H / 0.008;
             double req = (h_rate * h_scale + (double)w->p.mu_syn * (double)n_syn) * (double)dt;
             double max_pay = 0.25 * m_core;
@@ -2272,17 +2349,19 @@ static void org_compute_steric_pre(const CflWorld *w, CflOrg *org) {
                 int nty = (wy - nb->oy) & maskN;
                 if (ntx >= T || nty >= T) continue;
                 int nidx = nty * T + ntx;
-                float mj = 0.0f, msh_j = 0.0f, m_gang_j = 0.0f;
+                float mj = 0.0f, msh_j = 0.0f, m_gang_j = 0.0f, m_tox_j = 0.0f;
                 for (int c = 0; c < nb->genome.n_ch; c++) {
                     if (!nb->organ_expressed[c]) continue;
                     float a = nb->A[c][nidx];
                     if (a <= 1e-8f) continue;
                     mj += a;
-                    if (nb->genome.organs[c].type == ORG_SHELL) msh_j += a;
-                    else if (nb->genome.organs[c].type == ORG_GANGLION) m_gang_j += a;
+                    CflOrganType tp = nb->genome.organs[c].type;
+                    if (tp == ORG_SHELL) msh_j += a;
+                    else if (tp == ORG_GANGLION) m_gang_j += a;
+                    else if (tp == ORG_TOXIN) m_tox_j += a;
                 }
                 if (mj <= 1e-8f) continue;
-                float mj_solid = fmaxf(0.0f, (mj - m_gang_j) + 0.15f * m_gang_j);
+                float mj_solid = fmaxf(0.0f, (mj - m_gang_j - m_tox_j) + 0.15f * m_gang_j + 0.35f * m_tox_j);
                 float mj_col   = fmaxf(0.0f, mj_solid - col_thresh);
                 if (nbr_is_kin[k]) {
                     o_kin += mj;
@@ -2880,8 +2959,12 @@ static void org_step_flow(CflWorld *w, CflOrg *org, CflScratch *sc) {
                     fy += sc->frot_y[idx];
                 }
 
-                float ubx_dt = dt * ubx_row[wx];
-                float uby_dt = dt * uby_row[wx];
+                int sh_quad_fl = -1;
+                int sh_type_fl = cfl_eval_shock(w->step_count, w->p.seed, w->p.enable_shocks,
+                                                w->p.shock_period, w->p.shock_dur, &sh_quad_fl);
+                float storm_sc = (sh_type_fl == SHOCK_STORM && w->p.storm_mult > 1.0f) ? w->p.storm_mult : 1.0f;
+                float ubx_dt = dt * storm_sc * ubx_row[wx];
+                float uby_dt = dt * storm_sc * uby_row[wx];
 
                 // Step (a): Compute & clamp coherent inter-ID collision impulse dt * v_col(x, y)
                 float dt_vcx = (!no_st && has_col) ? (-dt * w->p.k_col * sc->gcol_x[idx]) : 0.0f;
@@ -3520,7 +3603,7 @@ static void world_step_metabolism_and_upkeep(CflWorld *w) {
 
         // Basal per-organ metabolic upkeep (50% F_det, 50% Heat H!)
         const float mu_tab[CFL_N_ORG_TYPES] = {
-            w->p.mu_core, w->p.mu_prop, w->p.mu_shell, w->p.mu_eye, w->p.mu_gland, w->p.mu_ganglion
+            w->p.mu_core, w->p.mu_prop, w->p.mu_shell, w->p.mu_eye, w->p.mu_gland, w->p.mu_ganglion, w->p.mu_toxin
         };
         for (int c = 0; c < org->genome.n_ch; c++) {
             if (!org->organ_expressed[c]) continue;
@@ -3595,6 +3678,99 @@ static void world_step_metabolism_and_upkeep(CflWorld *w) {
                 }
             }
         }
+
+        // Phase 2: CTRNN-gated (u_tox) Kin-Immune Toxin / Squid-Ink Plume Secretion & Foreign-Plume Burn
+        if (w->p.enable_toxin) {
+            // (a) Active ink/toxin plume secretion (paid 1:1 from biomass -> T; scaled by local A_tox saturation!)
+            float u_tox_raw = clampf(0.50f + 0.50f * org->nn_out[5], 0.0f, 1.0f);
+            float u_tox = (u_tox_raw > 0.25f) ? ((u_tox_raw - 0.25f) / 0.75f) : 0.0f;
+            if (u_tox > 1e-4f && w->p.kappa_tox > 0.0f) {
+                float k0 = org->genome.kin_tag[0], k1 = org->genome.kin_tag[1];
+                float tmax = w->p.tox_max > 0.0f ? w->p.tox_max : 1.0f;
+                for (int c = 1; c < org->genome.n_ch; c++) {
+                    if (!org->organ_expressed[c] || org->genome.organs[c].type != ORG_TOXIN) continue;
+                    float *at = org->A[c], *a0 = org->A[0];
+                    for (int ty = 0; ty < T; ty++) {
+                        int wy = (oy + ty) & maskN;
+                        float *trow = w->T + wy * N;
+                        float *tk0r = w->T_k0 + wy * N;
+                        float *tk1r = w->T_k1 + wy * N;
+                        float *at_r = at + ty * T, *a0_r = a0 + ty * T;
+                        for (int tx = 0; tx < T; tx++) {
+                            float a = at_r[tx];
+                            if (a <= 1e-6f) continue;
+                            int wx = (ox + tx) & maskN;
+                            float head = tmax - trow[wx];
+                            if (head <= 1e-6f) continue;
+                            // Local physical saturation prevents 5% mini-toxin speck from emitting full plumes!
+                            float sat = a / (a + 0.20f);
+                            float dm = w->p.kappa_tox * u_tox * sat * a * dt;
+                            float avail = a0_r[tx] + a;
+                            if (dm > 0.20f * avail) dm = 0.20f * avail;
+                            if (dm > head) dm = head;
+                            if (dm <= 1e-8f) continue;
+                            float from0 = fminf(dm, a0_r[tx]);
+                            float fromt = dm - from0;
+                            a0_r[tx] -= from0;
+                            at_r[tx] -= fromt;
+                            float old_t = trow[wx];
+                            trow[wx] = old_t + dm;
+                            // Winner-take-all kin-tag assignment (never float-average rival species tags!)
+                            if (dm >= old_t || old_t <= 1e-5f) {
+                                tk0r[wx] = k0;
+                                tk1r[wx] = k1;
+                            }
+                            double e_err = (CFL_G_A - CFL_G_TOX) * (double)dm;
+                            if (e_err != 0.0) w->ledger.H += e_err;
+                        }
+                    }
+                }
+            }
+
+            // (b) Foreign toxin plume burn (100% -> Heat H, zero Fdet farming; kin-immune via delta_kin!)
+            if (w->p.lam_plume_dmg > 0.0f) {
+                float k0 = org->genome.kin_tag[0], k1 = org->genome.kin_tag[1];
+                float dkin2 = w->p.delta_kin * w->p.delta_kin;
+                float gsh = w->p.gamma_sh;
+                for (int ty = 0; ty < T; ty++) {
+                    int wy = (oy + ty) & maskN;
+                    const float *trow = w->T + wy * N;
+                    const float *tk0r = w->T_k0 + wy * N;
+                    const float *tk1r = w->T_k1 + wy * N;
+                    for (int tx = 0; tx < T; tx++) {
+                        int wx = (ox + tx) & maskN;
+                        float tv = trow[wx];
+                        if (tv <= 1e-4f) continue;
+                        float dk0 = tk0r[wx] - k0, dk1 = tk1r[wx] - k1;
+                        if (dk0 * dk0 + dk1 * dk1 <= dkin2) continue; // Kin-immune!
+                        int idx = ty * T + tx;
+                        float mt = 0.0f, msh = 0.0f;
+                        for (int c = 0; c < org->genome.n_ch; c++) {
+                            if (!org->organ_expressed[c]) continue;
+                            float v = org->A[c][idx];
+                            mt += v;
+                            if (org->genome.organs[c].type == ORG_SHELL) msh += v;
+                        }
+                        if (mt <= 1e-7f) continue;
+                        float sh_f = msh / mt;
+                        float frac = clampf((w->p.lam_plume_dmg * tv * dt) / (1.0f + 0.5f * gsh * sh_f), 0.0f, 0.25f);
+                        double burned = 0.0;
+                        for (int c = 0; c < org->genome.n_ch; c++) {
+                            if (!org->organ_expressed[c]) continue;
+                            float old = org->A[c][idx];
+                            if (old <= 0.0f) continue;
+                            float loss = old * frac;
+                            org->A[c][idx] = old - loss;
+                            burned += (double)loss;
+                        }
+                        if (burned > 0.0) {
+                            w->ledger.H += CFL_G_A * burned;
+                            org->pain_accum += (float)(2.0 * burned); // Strong danger signal to ORG_GANGLION!
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3616,6 +3792,7 @@ static void world_step_predation(CflWorld *w) {
     double pred_mass[CFL_MAX_ORGS];
     double pred_gl_mass[CFL_MAX_ORGS];
     double pred_bitten_tot[CFL_MAX_ORGS];
+    float pred_sh_frac[CFL_MAX_ORGS];
     float pred_pow_ch[CFL_MAX_ORGS][CFL_MAX_CH];
     for (int i = 0; i < w->max_orgs; i++) {
         is_pred[i] = false;
@@ -3623,6 +3800,7 @@ static void world_step_predation(CflWorld *w) {
         pred_mass[i] = 0.0;
         pred_gl_mass[i] = 0.0;
         pred_bitten_tot[i] = 0.0;
+        pred_sh_frac[i] = 0.0f;
         CflOrg *o = &w->orgs[i];
         if (!o->alive) continue;
         float u_bite = clampf(0.50f + 0.50f * o->nn_out[2], 0.0f, 1.0f);
@@ -3631,6 +3809,11 @@ static void world_step_predation(CflWorld *w) {
         cfl_org_gland_efficiency(o, alpha, g_eff);
         double m_pr = cfl_org_mass(o);
         pred_mass[i] = m_pr;
+        double m_pr_sh = 0.0;
+        for (int c = 1; c < o->genome.n_ch; c++) {
+            if (o->organ_expressed[c] && o->genome.organs[c].type == ORG_SHELL) m_pr_sh += cfl_org_ch_mass(o, c);
+        }
+        pred_sh_frac[i] = (m_pr > 1e-6) ? (float)(m_pr_sh / m_pr) : 0.0f;
         float hs_pr = (w->p.hd_scale > 0.5f) ? w->p.hd_scale : 1.0f;
         float sat_thresh = fmaxf(240.0f, 1.85f * o->genome.bud_mass_thresh) * hs_pr * hs_pr;
         float sat_scale = (m_pr > (double)sat_thresh) ? (1.0f / (1.0f + ((float)m_pr - sat_thresh) / 60.0f)) : 1.0f;
@@ -3652,6 +3835,7 @@ static void world_step_predation(CflWorld *w) {
     float *prey_sh_frac = w->scratch[0].U[2];
     float *raw_jaw      = w->scratch[0].U[3];
     float *sm_jaw       = w->scratch[0].U[4];
+    float *prey_tox_sat = w->scratch[0].U[5];
     const float max_dist2 = (float)CFL_TILE_SIZE * (float)CFL_TILE_SIZE;
 
     // For each prey j, gather all overlapping non-kin predators in ascending order
@@ -3675,19 +3859,23 @@ static void world_step_predation(CflWorld *w) {
         }
         if (n_preds == 0) continue;
 
-        // Precompute prey local total mass & spatial shell fraction on prey tile
+        // Precompute prey local total mass, spatial shell fraction, & physical contact-venom saturation
         double prey_tot_mass = 0.0;
         for (int idx = 0; idx < ttot; idx++) {
-            float mj = 0.0f, msh = 0.0f;
+            float mj = 0.0f, msh = 0.0f, mtox = 0.0f;
             for (int c = 0; c < prey->genome.n_ch; c++) {
                 if (!prey->organ_expressed[c]) continue;
                 float v = prey->A[c][idx];
                 mj += v;
-                if (prey->genome.organs[c].type == ORG_SHELL) msh += v;
+                CflOrganType tp = prey->genome.organs[c].type;
+                if (tp == ORG_SHELL) msh += v;
+                else if (tp == ORG_TOXIN) mtox += v;
             }
             prey_M[idx] = mj;
             prey_tot_mass += (double)mj;
             prey_sh_frac[idx] = (mj > 1e-7f) ? (msh / mj) : 0.0f;
+            // Physical local A_tox saturation (blocks 5% mini-venom free shield exploit!)
+            prey_tox_sat[idx] = (mtox > 1e-6f && mj > 1e-7f) ? ((mtox / (mtox + 0.20f)) * (mtox / mj)) : 0.0f;
             prey_demand[idx] = 0.0f;
         }
 
@@ -3792,6 +3980,19 @@ static void world_step_predation(CflWorld *w) {
                     // (ZERO fake reef bunker B under soft-bodied prey!)
                     fdmut[wx] += (float)((2.0 / 3.0) * rem * e_tot / CFL_G_FDET);
                     w->ledger.H += (1.0 / 3.0) * rem * e_tot;
+
+                    // Phase 2: Pre-bite contact venom burn against biting hunter (attenuated by hunter Shell, 100% -> Heat H!)
+                    if (w->p.enable_toxin && w->p.lam_venom > 0.0f && prey_tox_sat[idx] > 1e-5f) {
+                        float v_atten = 1.0f + gamma_sh * pred_sh_frac[preds[pi]];
+                        float v_req = (float)((double)w->p.lam_venom * (double)prey_tox_sat[idx] * dm_act / (double)v_atten);
+                        float p_a0 = pr->A[0][pidx];
+                        float v_burn = fminf(v_req, 0.60f * p_a0);
+                        if (v_burn > 1e-8f) {
+                            pr->A[0][pidx] = p_a0 - v_burn;
+                            w->ledger.H += CFL_G_A * (double)v_burn;
+                            pr->pain_accum += 2.0f * v_burn;
+                        }
+                    }
                 }
             }
         }
@@ -3967,20 +4168,54 @@ static void diffuse_and_washout_field(CflWorld *w, float *F, float *Fn, float D0
                        + 0.5f * (d_c + d_n) * (F[ym * N + x] - fv);
             float f_new = fv + dt * flux;
 
-            // Abiotic inflow (strictly on F0, with mild seasonal Shallows<->Trench upwelling tilt)
+            // Abiotic inflow (strictly on F0, with mild seasonal Shallows<->Trench upwelling tilt
+            // + Phase 2 aperiodic shocks: opposite-quadrant bloom during SHOCK_BLEACH,
+            //   iso-energetic F1/Fdet marine-snow redirection during SHOCK_UPWELL!)
             if (is_f0) {
+                int sh_q = -1;
+                int sh_t = cfl_eval_shock(w->step_count, w->p.seed, w->p.enable_shocks,
+                                          w->p.shock_period, w->p.shock_dur, &sh_q);
                 float s_in = w->p.enable_wisps ? s_in_field[wi] : w->p.r_F_uniform;
                 if (w->p.enable_wisps && biomes_on) {
                     s_in += 0.00012f * w->w_shallows[wi]; // Photic Shallows shelf baseline -> genuine living coral reef niche!
                     float seas = sinf(6.2831853f * (float)w->step_count / 28000.0f);
                     s_in *= (1.0f + 0.22f * seas * (w->w_shallows[wi] - w->w_trench[wi]));
+                    if (sh_t == SHOCK_BLEACH && sh_q >= 0) {
+                        int halfN = N / 2;
+                        int pq = ((x >= halfN) ? 1 : 0) | ((y >= halfN) ? 2 : 0);
+                        if (pq == (sh_q ^ 3)) s_in *= 1.35f; // Opposite quadrant F0 bloom drives coral migration!
+                    }
                     if (s_in < 0.0f) s_in = 0.0f;
                 }
                 float headroom = Fmax - f_new;
                 if (headroom > 0.0f) {
                     float dF_in = fminf(headroom, s_in * headroom * dt);
-                    f_new += dF_in;
-                    w->ledger.I += g_pot * (double)dF_in;
+                    if (sh_t == SHOCK_UPWELL && w->p.enable_cascade && biomes_on && w->p.upwell_frac > 0.0f) {
+                        float w_up = clampf(w->w_trench[wi] + 0.50f * w->w_gyre[wi], 0.0f, 1.0f);
+                        float frac_redir = clampf(w->p.upwell_frac * w_up, 0.0f, 0.65f); // Always keep >=35% F0!
+                        float dF0_keep = dF_in * (1.0f - frac_redir);
+                        double e_redir = CFL_G_F0 * (double)(dF_in - dF0_keep);
+                        f_new += dF0_keep;
+                        w->ledger.I += CFL_G_F0 * (double)dF0_keep;
+                        // Iso-energetic split: 60% -> F1, 40% -> Fdet (strictly ledger-accounted!)
+                        float add_f1 = (float)(0.60 * e_redir / CFL_G_F1);
+                        float add_fd = (float)(0.40 * e_redir / CFL_G_FDET);
+                        float h1 = Fmax - w->F1[wi];
+                        if (h1 > 0.0f) {
+                            float a1 = fminf(h1, add_f1);
+                            w->F1[wi] += a1;
+                            w->ledger.I += CFL_G_F1 * (double)a1;
+                        }
+                        float hd = Fmax - w->Fdet[wi];
+                        if (hd > 0.0f) {
+                            float ad = fminf(hd, add_fd);
+                            w->Fdet[wi] += ad;
+                            w->ledger.I += CFL_G_FDET * (double)ad;
+                        }
+                    } else {
+                        f_new += dF_in;
+                        w->ledger.I += g_pot * (double)dF_in;
+                    }
                 }
             }
 
@@ -4025,10 +4260,15 @@ static void world_step_fields_and_reef(CflWorld *w) {
         int N = w->p.N, wtot = N * N, halfN = N / 2;
         float dt = w->p.dt, Bmax = w->p.B_max, Bcrit = w->p.B_crit;
         bool biomes_on = w->p.enable_biomes;
-        bool bleach_active = (w->p.enable_bleaching && w->p.bleach_period > 0 &&
+        int sh_q = -1;
+        int sh_t = cfl_eval_shock(w->step_count, w->p.seed, w->p.enable_shocks,
+                                  w->p.shock_period, w->p.shock_dur, &sh_q);
+        bool bleach_active = (sh_t == SHOCK_BLEACH) ||
+                             (w->p.enable_bleaching && w->p.bleach_period > 0 &&
                               (w->step_count % w->p.bleach_period) < w->p.bleach_dur);
-        int bleach_q = bleach_active ? ((w->step_count / w->p.bleach_period) & 3) : -1;
-        float bleach_mult = (w->p.bleach_mult > 1.0f) ? w->p.bleach_mult : 1.0f;
+        int bleach_q = (sh_t == SHOCK_BLEACH) ? sh_q :
+                       (bleach_active ? ((w->step_count / w->p.bleach_period) & 3) : -1);
+        float bleach_mult = (w->p.bleach_mult > 1.0f) ? w->p.bleach_mult : 5.5f;
         for (int wi = 0; wi < wtot; wi++) {
             float bv = w->B[wi];
             if (bv > Bmax) {
@@ -4053,6 +4293,56 @@ static void world_step_fields_and_reef(CflWorld *w) {
             }
             w->B[wi] = bv;
         }
+    }
+
+    // Phase 2: Toxin / Squid-Ink Plume conservative diffusion, Winner-Take-All kin-tag propagation & fast 100%->Heat decay!
+    if (w->p.enable_toxin) {
+        int N = w->p.N, wtot = N * N, maskN = N - 1;
+        float dt = w->p.dt, D0 = w->p.D_tox, lam0 = w->p.lam_tox;
+        float Tmax = (w->p.tox_max > 0.0f) ? w->p.tox_max : 1.0f;
+        const float *T = w->T, *Tk0 = w->T_k0, *Tk1 = w->T_k1;
+        float *Tn = w->T_next, *Tk0n = w->T_k0_next, *Tk1n = w->T_k1_next;
+        for (int y = 0; y < N; y++) {
+            int ym = (y - 1) & maskN, yp = (y + 1) & maskN;
+            for (int x = 0; x < N; x++) {
+                int xm = (x - 1) & maskN, xp = (x + 1) & maskN;
+                int wi = y * N + x;
+                int ie = y * N + xp, iw = y * N + xm, is = yp * N + x, in_ = ym * N + x;
+                float tc = T[wi], te = T[ie], tw = T[iw], ts = T[is], tn = T[in_];
+                float flux = D0 * ((te - tc) + (tw - tc) + (ts - tc) + (tn - tc));
+                float t_new = tc + dt * flux;
+
+                // Winner-take-all kin-tag propagation: largest positive source contributor owns the pixel's tag!
+                float best_w = tc;
+                float best_k0 = Tk0[wi], best_k1 = Tk1[wi];
+                float fe = dt * D0 * te; if (fe > best_w) { best_w = fe; best_k0 = Tk0[ie]; best_k1 = Tk1[ie]; }
+                float fw = dt * D0 * tw; if (fw > best_w) { best_w = fw; best_k0 = Tk0[iw]; best_k1 = Tk1[iw]; }
+                float fs = dt * D0 * ts; if (fs > best_w) { best_w = fs; best_k0 = Tk0[is]; best_k1 = Tk1[is]; }
+                float fn = dt * D0 * tn; if (fn > best_w) { best_w = fn; best_k0 = Tk0[in_]; best_k1 = Tk1[in_]; }
+
+                if (t_new > 1e-8f) {
+                    float d_dec = fminf(t_new, lam0 * t_new * dt);
+                    t_new -= d_dec;
+                    w->ledger.H += CFL_G_TOX * (double)d_dec; // Strictly 100% -> Heat H!
+                } else if (t_new > 0.0f) {
+                    w->ledger.H += CFL_G_TOX * (double)t_new;
+                    t_new = 0.0f;
+                } else if (t_new < 0.0f) {
+                    w->ledger.S += CFL_G_TOX * (double)t_new;
+                    t_new = 0.0f;
+                }
+                if (t_new > Tmax) {
+                    w->ledger.S += CFL_G_TOX * (double)(t_new - Tmax);
+                    t_new = Tmax;
+                }
+                Tn[wi] = t_new;
+                Tk0n[wi] = (t_new > 1e-8f) ? best_k0 : 0.0f;
+                Tk1n[wi] = (t_new > 1e-8f) ? best_k1 : 0.0f;
+            }
+        }
+        memcpy(w->T, Tn, (size_t)wtot * sizeof(float));
+        memcpy(w->T_k0, Tk0n, (size_t)wtot * sizeof(float));
+        memcpy(w->T_k1, Tk1n, (size_t)wtot * sizeof(float));
     }
 }
 
@@ -4664,7 +4954,7 @@ typedef struct {
     float r_mate, p_recomb, mut_sigma, p_add_organ, p_dup_organ, p_drop_organ, p_add_neuron, p_drop_neuron;
     float hd_scale;
     bool force_ctrnn_override;
-    float forced_nn_out[CFL_N_OUT];
+    float forced_nn_out[5];
 } CflParamsV4;
 
 typedef struct {
@@ -4695,13 +4985,21 @@ typedef struct {
     float r_mate, p_recomb, mut_sigma, p_add_organ, p_dup_organ, p_drop_organ, p_add_neuron, p_drop_neuron;
     float hd_scale;
     bool force_ctrnn_override;
-    float forced_nn_out[CFL_N_OUT];
+    float forced_nn_out[5];
     float rep_scale_mult, theta_A_mult;
     bool smooth_steric_field;
 } CflParamsV5;
 
-_Static_assert(offsetof(CflParams, k_col) == sizeof(CflParamsV5),
-               "CflParamsV5 prefix must match CflParams up to k_col");
+typedef struct {
+    CflParamsV5 v5;
+    float k_col, col_a_thresh, col_max_frac, gape_floor, reef_cover_cap, mu_ganglion, ganglion_m_target, mitosis_asym_eps;
+    bool enable_bleaching;
+    int bleach_period, bleach_dur;
+    float bleach_mult;
+} CflParamsV6;
+
+_Static_assert(offsetof(CflParams, forced_nn_out) == offsetof(CflParamsV4, forced_nn_out),
+               "CflParamsV4 prefix must match CflParams up to forced_nn_out");
 
 typedef struct {
     char magic[8];
@@ -4723,8 +5021,15 @@ typedef struct {
     CflParamsV5 params;
 } CflSnapHeaderV5;
 
-_Static_assert(offsetof(CflParams, rep_scale_mult) == sizeof(CflParamsV4),
-               "CflParamsV4 prefix must match CflParams up to rep_scale_mult");
+typedef struct {
+    char magic[8];
+    uint32_t version;
+    int32_t max_orgs, next_id, step_count;
+    uint32_t rng;
+    int32_t total_births, total_mitosis, total_recomb, total_deaths_starve, total_deaths_tiny, total_deaths_senesce, total_kills, slot_overflows;
+    CflLedger ledger;
+    CflParamsV6 params;
+} CflSnapHeaderV6;
 
 typedef struct {
     char magic[8];
@@ -4786,12 +5091,23 @@ typedef struct {
     int n_hidden;
     float tau[CFL_MAX_H];
     float bias_h[CFL_MAX_H];
-    float bias_out[CFL_N_OUT];
+    float bias_out[5];
     float W_in[CFL_MAX_H][14];
     float W_rec[CFL_MAX_H][CFL_MAX_H];
-    float W_out[CFL_N_OUT][CFL_MAX_H];
-    float W_dir[CFL_N_OUT][14];
+    float W_out[5][CFL_MAX_H];
+    float W_dir[5][14];
 } CflCtrnnGenomeV5;
+
+typedef struct {
+    int n_hidden;
+    float tau[CFL_MAX_H];
+    float bias_h[CFL_MAX_H];
+    float bias_out[5];
+    float W_in[CFL_MAX_H][16];
+    float W_rec[CFL_MAX_H][CFL_MAX_H];
+    float W_out[5][CFL_MAX_H];
+    float W_dir[5][16];
+} CflCtrnnGenomeV6;
 
 typedef struct {
     int n_ch;
@@ -4803,6 +5119,15 @@ typedef struct {
 } CflGenomeV5;
 
 typedef struct {
+    int n_ch;
+    float R, flow_scale, rep_scale, theta_A, n_steric;
+    float bud_mass_thresh, bud_frac;
+    float kin_tag[2], neut[3];
+    CflOrganSpec organs[CFL_MAX_CH];
+    CflCtrnnGenomeV6 brain;
+} CflGenomeV6;
+
+typedef struct {
     int32_t slot;
     int32_t id, parent_id, founder_id, lineage_tag, generation, birth_step, age;
     int32_t ox, oy;
@@ -4812,7 +5137,7 @@ typedef struct {
     float embryo_axis_x, embryo_axis_y;
     float nn_state[CFL_MAX_H];
     float nn_in[14];
-    float nn_out[CFL_N_OUT];
+    float nn_out[5];
     float pain_accum, prev_total_mass;
     float heading_x, heading_y, dipole_dist;
     uint8_t has_heading, has_prev_com;
@@ -4824,6 +5149,29 @@ typedef struct {
     float last_kernel_heading_ang;
     uint8_t has_oriented_kernels;
 } CflSnapOrgV5;
+
+typedef struct {
+    int32_t slot;
+    int32_t id, parent_id, founder_id, lineage_tag, generation, birth_step, age;
+    int32_t ox, oy;
+    CflGenomeV6 genome;
+    uint8_t organ_expressed[CFL_MAX_CH];
+    int32_t organ_age[CFL_MAX_CH];
+    float embryo_axis_x, embryo_axis_y;
+    float nn_state[CFL_MAX_H];
+    float nn_in[16];
+    float nn_out[5];
+    float pain_accum, prev_total_mass;
+    float heading_x, heading_y, dipole_dist;
+    uint8_t has_heading, has_prev_com;
+    float com_wx, com_wy, core_com_tx, core_com_ty, eye_com_wx, eye_com_wy;
+    float prev_com_wx, prev_com_wy, last_speed;
+    int32_t clean_steps;
+    float last_mass, peak_mass;
+    int32_t starve_steps, bud_cooldown, detach_steps;
+    float last_kernel_heading_ang;
+    uint8_t has_oriented_kernels;
+} CflSnapOrgV6;
 
 typedef struct {
     int n_ch;
@@ -4844,7 +5192,7 @@ typedef struct {
     float embryo_axis_x, embryo_axis_y;
     float nn_state[CFL_MAX_H];
     float nn_in[14];
-    float nn_out[CFL_N_OUT];
+    float nn_out[5];
     float pain_accum, prev_total_mass;
     float heading_x, heading_y, dipole_dist;
     uint8_t has_heading, has_prev_com;
@@ -4855,35 +5203,77 @@ typedef struct {
     int32_t starve_steps, bud_cooldown, detach_steps;
 } CflSnapOrgV2;
 
+static void init_v3p2_param_defaults(CflParams *p) {
+    p->enable_toxin = true;
+    p->mu_toxin = 0.016f;
+    p->kappa_tox = 0.060f;
+    p->D_tox = 0.060f;
+    p->lam_tox = 0.18f;
+    p->lam_venom = 0.65f;
+    p->lam_plume_dmg = 0.18f;
+    p->tox_max = 1.0f;
+    p->enable_shocks = true;
+    p->shock_period = 32000;
+    p->shock_dur = 4000;
+    p->storm_mult = 2.5f;
+    p->upwell_frac = 0.45f;
+}
+
 static void init_v3_param_defaults(CflParams *p) {
     p->k_col = 32.0f;
     p->col_a_thresh = 0.13f;
     p->col_max_frac = 0.35f;
     p->gape_floor = 0.72f;
     p->reef_cover_cap = 7.0f;
-    p->mu_ganglion = 0.004f;
+    p->mu_ganglion = 0.0028f;
     p->ganglion_m_target = 8.0f;
     p->mitosis_asym_eps = 1.6e-3f;
     p->enable_bleaching = false;
     p->bleach_period = 35000;
     p->bleach_dur = 4000;
-    p->bleach_mult = 5.0f;
+    p->bleach_mult = 5.5f;
+    init_v3p2_param_defaults(p);
 }
 
-static void migrate_ctrnn_v5_to_v6(const CflCtrnnGenomeV5 *src, CflCtrnnGenome *dst) {
+static void migrate_ctrnn_v5_to_v7(const CflCtrnnGenomeV5 *src, CflCtrnnGenome *dst) {
     memset(dst, 0, sizeof(*dst));
     dst->n_hidden = src->n_hidden;
     memcpy(dst->tau, src->tau, sizeof(dst->tau));
     memcpy(dst->bias_h, src->bias_h, sizeof(dst->bias_h));
-    memcpy(dst->bias_out, src->bias_out, sizeof(dst->bias_out));
+    memcpy(dst->bias_out, src->bias_out, 5 * sizeof(float));
     for (int h = 0; h < CFL_MAX_H; h++) {
         memcpy(dst->W_in[h], src->W_in[h], 14 * sizeof(float));
         memcpy(dst->W_rec[h], src->W_rec[h], sizeof(dst->W_rec[h]));
     }
-    for (int m = 0; m < CFL_N_OUT; m++) {
+    for (int m = 0; m < 5; m++) {
         memcpy(dst->W_out[m], src->W_out[m], sizeof(dst->W_out[m]));
         memcpy(dst->W_dir[m], src->W_dir[m], 14 * sizeof(float));
     }
+}
+
+static void migrate_ctrnn_v6_to_v7(const CflCtrnnGenomeV6 *src, CflCtrnnGenome *dst) {
+    memset(dst, 0, sizeof(*dst));
+    dst->n_hidden = src->n_hidden;
+    memcpy(dst->tau, src->tau, sizeof(dst->tau));
+    memcpy(dst->bias_h, src->bias_h, sizeof(dst->bias_h));
+    memcpy(dst->bias_out, src->bias_out, 5 * sizeof(float));
+    for (int h = 0; h < CFL_MAX_H; h++) {
+        memcpy(dst->W_in[h], src->W_in[h], 16 * sizeof(float));
+        memcpy(dst->W_rec[h], src->W_rec[h], sizeof(dst->W_rec[h]));
+    }
+    for (int m = 0; m < 5; m++) {
+        memcpy(dst->W_out[m], src->W_out[m], sizeof(dst->W_out[m]));
+        memcpy(dst->W_dir[m], src->W_dir[m], 16 * sizeof(float));
+    }
+}
+
+static void copy_params_v5_into_v7(const CflParamsV5 *src, CflParams *dst) {
+    memset(dst, 0, sizeof(*dst));
+    memcpy(dst, src, offsetof(CflParamsV5, forced_nn_out));
+    memcpy(dst->forced_nn_out, src->forced_nn_out, 5 * sizeof(float));
+    dst->rep_scale_mult = src->rep_scale_mult;
+    dst->theta_A_mult = src->theta_A_mult;
+    dst->smooth_steric_field = src->smooth_steric_field;
 }
 
 int cfl_save(const CflWorld *w, const char *path) {
@@ -4893,7 +5283,7 @@ int cfl_save(const CflWorld *w, const char *path) {
     CflSnapHeader h;
     memset(&h, 0, sizeof(h));
     memcpy(h.magic, "CFLSNAP1", 8);
-    h.version = 6;
+    h.version = 7;
     h.max_orgs = w->max_orgs;
     h.next_id = w->next_id;
     h.step_count = w->step_count;
@@ -4915,6 +5305,9 @@ int cfl_save(const CflWorld *w, const char *path) {
     fwrite(w->F1,   sizeof(float), wtot, fp);
     fwrite(w->Fdet, sizeof(float), wtot, fp);
     fwrite(w->B,    sizeof(float), wtot, fp);
+    fwrite(w->T,    sizeof(float), wtot, fp);
+    fwrite(w->T_k0, sizeof(float), wtot, fp);
+    fwrite(w->T_k1, sizeof(float), wtot, fp);
 
     int32_t n_alive = cfl_alive_count(w);
     fwrite(&n_alive, sizeof(n_alive), 1, fp);
@@ -4970,13 +5363,38 @@ CflWorld *cfl_load(const char *path) {
     char magic[8];
     uint32_t ver = 0;
     if (fread(magic, 1, 8, fp) != 8 || fread(&ver, sizeof(ver), 1, fp) != 1 ||
-        memcmp(magic, "CFLSNAP1", 8) != 0 || (ver < 2 || ver > 6)) {
+        memcmp(magic, "CFLSNAP1", 8) != 0 || (ver < 2 || ver > 7)) {
         fclose(fp);
         return NULL;
     }
     fseek(fp, 0, SEEK_SET);
-    if (ver == 6) {
+    if (ver == 7) {
         if (fread(&h, sizeof(h), 1, fp) != 1) { fclose(fp); return NULL; }
+    } else if (ver == 6) {
+        CflSnapHeaderV6 hv6;
+        if (fread(&hv6, sizeof(hv6), 1, fp) != 1) { fclose(fp); return NULL; }
+        memcpy(h.magic, hv6.magic, 8);
+        h.version = hv6.version;
+        h.max_orgs = hv6.max_orgs; h.next_id = hv6.next_id; h.step_count = hv6.step_count;
+        h.rng = hv6.rng; h.total_births = hv6.total_births; h.total_mitosis = hv6.total_mitosis;
+        h.total_recomb = hv6.total_recomb; h.total_deaths_starve = hv6.total_deaths_starve;
+        h.total_deaths_tiny = hv6.total_deaths_tiny; h.total_deaths_senesce = hv6.total_deaths_senesce;
+        h.total_kills = hv6.total_kills; h.slot_overflows = hv6.slot_overflows;
+        h.ledger = hv6.ledger;
+        copy_params_v5_into_v7(&hv6.params.v5, &h.params);
+        h.params.k_col = hv6.params.k_col;
+        h.params.col_a_thresh = hv6.params.col_a_thresh;
+        h.params.col_max_frac = hv6.params.col_max_frac;
+        h.params.gape_floor = hv6.params.gape_floor;
+        h.params.reef_cover_cap = hv6.params.reef_cover_cap;
+        h.params.mu_ganglion = hv6.params.mu_ganglion;
+        h.params.ganglion_m_target = hv6.params.ganglion_m_target;
+        h.params.mitosis_asym_eps = hv6.params.mitosis_asym_eps;
+        h.params.enable_bleaching = hv6.params.enable_bleaching;
+        h.params.bleach_period = hv6.params.bleach_period;
+        h.params.bleach_dur = hv6.params.bleach_dur;
+        h.params.bleach_mult = hv6.params.bleach_mult;
+        init_v3p2_param_defaults(&h.params);
     } else if (ver == 5) {
         CflSnapHeaderV5 hv5;
         if (fread(&hv5, sizeof(hv5), 1, fp) != 1) { fclose(fp); return NULL; }
@@ -4988,8 +5406,7 @@ CflWorld *cfl_load(const char *path) {
         h.total_deaths_tiny = hv5.total_deaths_tiny; h.total_deaths_senesce = hv5.total_deaths_senesce;
         h.total_kills = hv5.total_kills; h.slot_overflows = hv5.slot_overflows;
         h.ledger = hv5.ledger;
-        memset(&h.params, 0, sizeof(h.params));
-        memcpy(&h.params, &hv5.params, sizeof(CflParamsV5));
+        copy_params_v5_into_v7(&hv5.params, &h.params);
         init_v3_param_defaults(&h.params);
     } else {
         CflSnapHeaderV4 hv4;
@@ -5003,7 +5420,8 @@ CflWorld *cfl_load(const char *path) {
         h.total_kills = hv4.total_kills; h.slot_overflows = hv4.slot_overflows;
         h.ledger = hv4.ledger;
         memset(&h.params, 0, sizeof(h.params));
-        memcpy(&h.params, &hv4.params, sizeof(CflParamsV4));
+        memcpy(&h.params, &hv4.params, offsetof(CflParamsV4, forced_nn_out));
+        memcpy(h.params.forced_nn_out, hv4.params.forced_nn_out, 5 * sizeof(float));
         h.params.rep_scale_mult = 1.0f;
         h.params.theta_A_mult = 1.0f;
         h.params.smooth_steric_field = false;
@@ -5030,6 +5448,13 @@ CflWorld *cfl_load(const char *path) {
         fread(w->B,    sizeof(float), wtot, fp) != wtot) {
         fclose(fp); cfl_destroy(w); return NULL;
     }
+    if (h.version >= 7) {
+        if (fread(w->T,    sizeof(float), wtot, fp) != wtot ||
+            fread(w->T_k0, sizeof(float), wtot, fp) != wtot ||
+            fread(w->T_k1, sizeof(float), wtot, fp) != wtot) {
+            fclose(fp); cfl_destroy(w); return NULL;
+        }
+    }
 
     int32_t n_alive = 0;
     if (fread(&n_alive, sizeof(n_alive), 1, fp) != 1) {
@@ -5039,10 +5464,51 @@ CflWorld *cfl_load(const char *path) {
     for (int k = 0; k < n_alive; k++) {
         CflSnapOrg so;
         memset(&so, 0, sizeof(so));
-        if (h.version >= 6) {
+        if (h.version >= 7) {
             if (fread(&so, sizeof(so), 1, fp) != 1 || so.slot < 0 || so.slot >= w->max_orgs) {
                 fclose(fp); cfl_destroy(w); return NULL;
             }
+        } else if (h.version == 6) {
+            CflSnapOrgV6 sv6;
+            if (fread(&sv6, sizeof(sv6), 1, fp) != 1 || sv6.slot < 0 || sv6.slot >= w->max_orgs) {
+                fclose(fp); cfl_destroy(w); return NULL;
+            }
+            so.slot = sv6.slot;
+            so.id = sv6.id; so.parent_id = sv6.parent_id; so.founder_id = sv6.founder_id;
+            so.lineage_tag = sv6.lineage_tag; so.generation = sv6.generation;
+            so.birth_step = sv6.birth_step; so.age = sv6.age;
+            so.ox = sv6.ox; so.oy = sv6.oy;
+            so.genome.n_ch = sv6.genome.n_ch;
+            so.genome.R = sv6.genome.R;
+            so.genome.flow_scale = sv6.genome.flow_scale;
+            so.genome.rep_scale = sv6.genome.rep_scale;
+            so.genome.theta_A = sv6.genome.theta_A;
+            so.genome.n_steric = sv6.genome.n_steric;
+            so.genome.bud_mass_thresh = sv6.genome.bud_mass_thresh;
+            so.genome.bud_frac = sv6.genome.bud_frac;
+            memcpy(so.genome.kin_tag, sv6.genome.kin_tag, sizeof(so.genome.kin_tag));
+            memcpy(so.genome.neut, sv6.genome.neut, sizeof(so.genome.neut));
+            memcpy(so.genome.organs, sv6.genome.organs, sizeof(so.genome.organs));
+            migrate_ctrnn_v6_to_v7(&sv6.genome.brain, &so.genome.brain);
+            memcpy(so.organ_expressed, sv6.organ_expressed, sizeof(so.organ_expressed));
+            memcpy(so.organ_age, sv6.organ_age, sizeof(so.organ_age));
+            so.embryo_axis_x = sv6.embryo_axis_x; so.embryo_axis_y = sv6.embryo_axis_y;
+            memcpy(so.nn_state, sv6.nn_state, sizeof(so.nn_state));
+            memcpy(so.nn_in, sv6.nn_in, 16 * sizeof(float));
+            memcpy(so.nn_out, sv6.nn_out, 5 * sizeof(float));
+            so.pain_accum = sv6.pain_accum; so.prev_total_mass = sv6.prev_total_mass;
+            so.heading_x = sv6.heading_x; so.heading_y = sv6.heading_y; so.dipole_dist = sv6.dipole_dist;
+            so.has_heading = sv6.has_heading; so.has_prev_com = sv6.has_prev_com;
+            so.com_wx = sv6.com_wx; so.com_wy = sv6.com_wy;
+            so.core_com_tx = sv6.core_com_tx; so.core_com_ty = sv6.core_com_ty;
+            so.eye_com_wx = sv6.eye_com_wx; so.eye_com_wy = sv6.eye_com_wy;
+            so.prev_com_wx = sv6.prev_com_wx; so.prev_com_wy = sv6.prev_com_wy;
+            so.last_speed = sv6.last_speed; so.clean_steps = sv6.clean_steps;
+            so.last_mass = sv6.last_mass; so.peak_mass = sv6.peak_mass;
+            so.starve_steps = sv6.starve_steps; so.bud_cooldown = sv6.bud_cooldown;
+            so.detach_steps = sv6.detach_steps;
+            so.last_kernel_heading_ang = sv6.last_kernel_heading_ang;
+            so.has_oriented_kernels = sv6.has_oriented_kernels;
         } else if (h.version >= 3) {
             CflSnapOrgV5 sv5;
             if (fread(&sv5, sizeof(sv5), 1, fp) != 1 || sv5.slot < 0 || sv5.slot >= w->max_orgs) {
@@ -5064,13 +5530,13 @@ CflWorld *cfl_load(const char *path) {
             memcpy(so.genome.kin_tag, sv5.genome.kin_tag, sizeof(so.genome.kin_tag));
             memcpy(so.genome.neut, sv5.genome.neut, sizeof(so.genome.neut));
             memcpy(so.genome.organs, sv5.genome.organs, sizeof(so.genome.organs));
-            migrate_ctrnn_v5_to_v6(&sv5.genome.brain, &so.genome.brain);
+            migrate_ctrnn_v5_to_v7(&sv5.genome.brain, &so.genome.brain);
             memcpy(so.organ_expressed, sv5.organ_expressed, sizeof(so.organ_expressed));
             memcpy(so.organ_age, sv5.organ_age, sizeof(so.organ_age));
             so.embryo_axis_x = sv5.embryo_axis_x; so.embryo_axis_y = sv5.embryo_axis_y;
             memcpy(so.nn_state, sv5.nn_state, sizeof(so.nn_state));
             memcpy(so.nn_in, sv5.nn_in, 14 * sizeof(float));
-            memcpy(so.nn_out, sv5.nn_out, sizeof(so.nn_out));
+            memcpy(so.nn_out, sv5.nn_out, 5 * sizeof(float));
             so.pain_accum = sv5.pain_accum; so.prev_total_mass = sv5.prev_total_mass;
             so.heading_x = sv5.heading_x; so.heading_y = sv5.heading_y; so.dipole_dist = sv5.dipole_dist;
             so.has_heading = sv5.has_heading; so.has_prev_com = sv5.has_prev_com;
@@ -5117,13 +5583,13 @@ CflWorld *cfl_load(const char *path) {
                 so.genome.organs[c].init_radius = sv2.genome.organs[c].init_radius;
                 so.genome.organs[c].gland_rx = sv2.genome.organs[c].gland_rx;
             }
-            migrate_ctrnn_v5_to_v6(&sv2.genome.brain, &so.genome.brain);
+            migrate_ctrnn_v5_to_v7(&sv2.genome.brain, &so.genome.brain);
             memcpy(so.organ_expressed, sv2.organ_expressed, sizeof(so.organ_expressed));
             memcpy(so.organ_age, sv2.organ_age, sizeof(so.organ_age));
             so.embryo_axis_x = sv2.embryo_axis_x; so.embryo_axis_y = sv2.embryo_axis_y;
             memcpy(so.nn_state, sv2.nn_state, sizeof(so.nn_state));
             memcpy(so.nn_in, sv2.nn_in, 14 * sizeof(float));
-            memcpy(so.nn_out, sv2.nn_out, sizeof(so.nn_out));
+            memcpy(so.nn_out, sv2.nn_out, 5 * sizeof(float));
             so.pain_accum = sv2.pain_accum; so.prev_total_mass = sv2.prev_total_mass;
             so.heading_x = sv2.heading_x; so.heading_y = sv2.heading_y; so.dipole_dist = sv2.dipole_dist;
             so.has_heading = sv2.has_heading; so.has_prev_com = sv2.has_prev_com;
@@ -5222,7 +5688,7 @@ struct CflRecorder {
     int      tracked_founder_id;
     CflAlifeHeader hdr;
     uint8_t *buf;
-    float   *cCore, *cProp, *cShell, *cEye, *cGland, *cPredGl, *cGang, *cM, *cLin;
+    float   *cCore, *cProp, *cShell, *cEye, *cGland, *cPredGl, *cGang, *cTox, *cM, *cLin;
 };
 
 CflRecorder *cfl_rec_open(const char *alife_path, const char *json_path,
@@ -5262,6 +5728,7 @@ CflRecorder *cfl_rec_open(const char *alife_path, const char *json_path,
     r->cGland  = calloc(tot, sizeof(float));
     r->cPredGl = calloc(tot, sizeof(float));
     r->cGang   = calloc(tot, sizeof(float));
+    r->cTox    = calloc(tot, sizeof(float));
     r->cM      = calloc(tot, sizeof(float));
     r->cLin    = calloc(tot, sizeof(float));
     return r;
@@ -5280,11 +5747,12 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
     memset(r->cShell,  0, (size_t)tot * 4); memset(r->cEye,    0, (size_t)tot * 4);
     memset(r->cGland,  0, (size_t)tot * 4); memset(r->cPredGl, 0, (size_t)tot * 4);
     memset(r->cGang,   0, (size_t)tot * 4);
+    memset(r->cTox,    0, (size_t)tot * 4);
     memset(r->cM,      0, (size_t)tot * 4); memset(r->cLin,    0, (size_t)tot * 4);
 
     double m_sum = 0.0, ch_sum = 0.0, h_sum = 0.0;
     int n_alive = 0, max_gen = 0;
-    int n_prop = 0, n_sh = 0, n_eye = 0, n_gl = 0, n_brn = 0;
+    int n_prop = 0, n_sh = 0, n_eye = 0, n_gl = 0, n_brn = 0, n_tox = 0;
     for (int i = 0; i < w->max_orgs; i++) {
         const CflOrg *o = &w->orgs[i];
         if (!o->alive) continue;
@@ -5294,7 +5762,7 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
         h_sum += (double)o->genome.brain.n_hidden;
         m_sum += cfl_org_mass(o);
         if (o->genome.brain.n_hidden > CFL_BASE_H) n_brn++;
-        bool hp = false, hs = false, he = false, hg = false;
+        bool hp = false, hs = false, he = false, hg = false, ht = false;
         float lin_n = (float)((o->founder_id - 1) & 7) / 7.0f;
         for (int c = 0; c < o->genome.n_ch; c++) {
             if (!o->organ_expressed[c]) continue;
@@ -5303,6 +5771,7 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
             else if (tp == ORG_SHELL) hs = true;
             else if (tp == ORG_EYESPOT) he = true;
             else if (tp == ORG_GLAND) hg = true;
+            else if (tp == ORG_TOXIN) ht = true;
             float pred_w = (tp == ORG_GLAND && o->genome.organs[c].gland_rx == RX_PRED) ? 1.0f : 0.0f;
             const float *ac = o->A[c];
             for (int ty = 0; ty < T; ty++) {
@@ -5317,6 +5786,7 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
                     else if (tp == ORG_SHELL)     r->cShell[wi] += v;
                     else if (tp == ORG_EYESPOT)   r->cEye[wi]   += v;
                     else if (tp == ORG_GANGLION)  r->cGang[wi]  += v;
+                    else if (tp == ORG_TOXIN)     r->cTox[wi]   += v;
                     else if (tp == ORG_GLAND) {
                         r->cGland[wi]  += v;
                         r->cPredGl[wi] += v * pred_w;
@@ -5328,6 +5798,7 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
         if (hs) n_sh++;
         if (he) n_eye++;
         if (hg) n_gl++;
+        if (ht) n_tox++;
     }
 
     double f0_s = 0.0, f1_s = 0.0, fd_s = 0.0;
@@ -5342,8 +5813,8 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
     float inv_box = 1.0f / (float)(ds * ds);
     for (int ry = 0; ry < RN; ry++) {
         for (int rx = 0; rx < RN; rx++) {
-            float sc = 0, sp = 0, ss = 0, se = 0, sg = 0, spr = 0, sgn = 0, sm = 0, sl = 0;
-            float sf0 = 0, sf1 = 0, sfd = 0, sb = 0, sbz = 0;
+            float sc = 0, sp = 0, ss = 0, se = 0, sg = 0, spr = 0, sgn = 0, stx = 0, sm = 0, sl = 0;
+            float sf0 = 0, sf1 = 0, sfd = 0, sb = 0, stp = 0, sbz = 0;
             for (int dy = 0; dy < ds; dy++) {
                 int y = ry * ds + dy;
                 for (int dx = 0; dx < ds; dx++) {
@@ -5351,10 +5822,11 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
                     sc  += r->cCore[wi];   sp  += r->cProp[wi];
                     ss  += r->cShell[wi];  se  += r->cEye[wi];
                     sg  += r->cGland[wi];  spr += r->cPredGl[wi];
-                    sgn += r->cGang[wi];
+                    sgn += r->cGang[wi];   stx += r->cTox[wi];
                     sm  += r->cM[wi];      sl  += r->cLin[wi];
                     sf0 += w->F0[wi];      sf1 += w->F1[wi];
                     sfd += w->Fdet[wi];    sb  += w->B[wi];
+                    stp += w->T[wi];
                     sbz += 0.5f + 0.5f * (w->w_shallows[wi] - w->w_trench[wi]);
                 }
             }
@@ -5373,23 +5845,26 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
             t2[o+2] = q8((spr * inv_box) / 2.0f);
             t2[o+3] = q8(sbz  * inv_box);
             t3[o+0] = q8((sgn * inv_box) / 1.5f);
-            t3[o+1] = 0;
-            t3[o+2] = 0;
+            t3[o+1] = q8((stx * inv_box) / 1.5f);
+            t3[o+2] = q8((stp * inv_box) * 2.0f);
             t3[o+3] = 0;
         }
     }
     fwrite(r->buf, 1, pbytes * 4, r->fp);
 
     double inv_n = n_alive > 0 ? 1.0 / (double)n_alive : 0.0;
+    int sh_q_rec = -1;
+    int sh_t_rec = cfl_eval_shock(w->step_count, w->p.seed, w->p.enable_shocks,
+                                  w->p.shock_period, w->p.shock_dur, &sh_q_rec);
     fprintf(r->jfp,
         "%s  {\"step\":%u,\"mass\":%.1f,\"alive\":%d,\"max_gen\":%d,\"mean_C\":%.2f,\"mean_H\":%.2f,"
-        "\"prop_pct\":%.1f,\"shell_pct\":%.1f,\"eye_pct\":%.1f,\"gland_pct\":%.1f,\"brn_pct\":%.1f,"
+        "\"prop_pct\":%.1f,\"shell_pct\":%.1f,\"eye_pct\":%.1f,\"gland_pct\":%.1f,\"brn_pct\":%.1f,\"tox_pct\":%.1f,\"shock\":%d,"
         "\"mat_pct\":%.2f,\"rf_pct\":%.2f,\"mean_F0\":%.3f,\"mean_F1\":%.3f,\"mean_Fdet\":%.3f,\"rel_dE\":%.2e}",
         (r->n_frames > 0) ? ",\n" : "",
         step, m_sum, n_alive, max_gen,
         ch_sum * inv_n, h_sum * inv_n,
         100.0 * n_prop * inv_n, 100.0 * n_sh * inv_n, 100.0 * n_eye * inv_n,
-        100.0 * n_gl * inv_n, 100.0 * n_brn * inv_n,
+        100.0 * n_gl * inv_n, 100.0 * n_brn * inv_n, 100.0 * n_tox * inv_n, sh_t_rec,
         100.0 * mat_px / tot, 100.0 * rf_px / tot,
         f0_s / tot, f1_s / tot, fd_s / tot,
         cfl_ledger_rel_err(w));
@@ -5437,6 +5912,7 @@ CflRecorder *cfl_rec_open_closeup(const char *alife_path, const char *json_path,
     r->cGland  = calloc(ctot, sizeof(float));
     r->cPredGl = calloc(ctot, sizeof(float));
     r->cGang   = calloc(ctot, sizeof(float));
+    r->cTox    = calloc(ctot, sizeof(float));
     r->cM      = calloc(ctot, sizeof(float));
     r->cLin    = calloc(ctot, sizeof(float));
     return r;
@@ -5499,6 +5975,7 @@ int cfl_rec_capture_closeup(CflRecorder *r, const CflWorld *w, int *target_org_i
     memset(r->cShell,  0, ctot * 4); memset(r->cEye,    0, ctot * 4);
     memset(r->cGland,  0, ctot * 4); memset(r->cPredGl, 0, ctot * 4);
     memset(r->cGang,   0, ctot * 4);
+    memset(r->cTox,    0, ctot * 4);
     memset(r->cM,      0, ctot * 4); memset(r->cLin,    0, ctot * 4);
 
     double m_sum = 0.0, ch_sum = 0.0, h_sum = 0.0;
@@ -5555,6 +6032,7 @@ int cfl_rec_capture_closeup(CflRecorder *r, const CflWorld *w, int *target_org_i
                     else if (tp == ORG_SHELL)     r->cShell[ci] += v;
                     else if (tp == ORG_EYESPOT)   r->cEye[ci]   += v;
                     else if (tp == ORG_GANGLION)  r->cGang[ci]  += v;
+                    else if (tp == ORG_TOXIN)     r->cTox[ci]   += v;
                     else if (tp == ORG_GLAND) {
                         r->cGland[ci]  += v;
                         r->cPredGl[ci] += v * pred_w;
@@ -5596,8 +6074,8 @@ int cfl_rec_capture_closeup(CflRecorder *r, const CflWorld *w, int *target_org_i
             t2[o+2] = q8(r->cPredGl[ci] / 2.0f);
             t2[o+3] = q8(sbz);
             t3[o+0] = q8(r->cGang[ci] / 1.5f);
-            t3[o+1] = 0;
-            t3[o+2] = 0;
+            t3[o+1] = q8(r->cTox[ci] / 1.5f);
+            t3[o+2] = q8(w->T[wi] * 2.0f);
             t3[o+3] = 0;
         }
     }
@@ -5632,7 +6110,7 @@ int cfl_rec_close(CflRecorder *r) {
     fclose(r->jfp);
     free(r->buf);
     free(r->cCore); free(r->cProp); free(r->cShell); free(r->cEye);
-    free(r->cGland); free(r->cPredGl); free(r->cGang); free(r->cM); free(r->cLin);
+    free(r->cGland); free(r->cPredGl); free(r->cGang); free(r->cTox); free(r->cM); free(r->cLin);
     int nf = r->n_frames;
     free(r);
     return nf;
