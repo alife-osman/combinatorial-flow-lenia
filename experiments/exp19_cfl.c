@@ -2804,6 +2804,7 @@ int main(int argc, char **argv) {
     int closeup_every = 0;
     int closeup_res = 64;
     bool replay_closeup = false;
+    bool replay_quad = false;
     int org_id = 0;
     int rec_frames = 200;
     int rec_stride = 3;
@@ -2856,6 +2857,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--closeup-every") && i + 1 < argc) closeup_every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--closeup-res") && i + 1 < argc) closeup_res = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--closeup")) replay_closeup = true;
+        else if (!strcmp(argv[i], "--quad")) replay_quad = true;
         else if (!strcmp(argv[i], "--org-id") && i + 1 < argc) org_id = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc) rec_frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--stride") && i + 1 < argc) rec_stride = atoi(argv[++i]);
@@ -2968,10 +2970,23 @@ int main(int argc, char **argv) {
         if (!w) { fprintf(stderr, "ERROR: failed to load %s\n", load_in); return 1; }
         w->p.n_threads = n_threads;
         void *mctx = maybe_create_metal(w, use_metal);
-        if (replay_closeup) {
+        if (replay_quad) {
+            int crop_N = closeup_res > 0 ? closeup_res : 64;
+            int qids[4] = {org_id, 0, 0, 0};
+            CflRecorder *r = cfl_rec_open_quad(alife_out, json_out, "CFL-v3-Quad-Microscope", w->p.N, crop_N, rec_stride, w->p.dt);
+            if (r) {
+                for (int fr = 0; fr < rec_frames; fr++) {
+                    if (fr > 0) for (int s = 0; s < rec_stride; s++) step_world_ex(w, mctx);
+                    cfl_rec_capture_quad(r, w, qids);
+                }
+                int nf = cfl_rec_close(r);
+                printf("Saved %d-frame %dx%d 2x2 quad microscope (ids=%d,%d,%d,%d) -> %s (+ %s)\n",
+                       nf, crop_N * 2, crop_N * 2, qids[0], qids[1], qids[2], qids[3], alife_out, json_out);
+            }
+        } else if (replay_closeup) {
             int crop_N = closeup_res > 0 ? closeup_res : 64;
             int target_id = org_id;
-            CflRecorder *r = cfl_rec_open_closeup(alife_out, json_out, "CFL-v2.6-Closeup", w->p.N, crop_N, rec_stride, w->p.dt);
+            CflRecorder *r = cfl_rec_open_closeup(alife_out, json_out, "CFL-v3-Closeup", w->p.N, crop_N, rec_stride, w->p.dt);
             if (r) {
                 for (int fr = 0; fr < rec_frames; fr++) {
                     if (fr > 0) for (int s = 0; s < rec_stride; s++) step_world_ex(w, mctx);
@@ -2981,8 +2996,9 @@ int main(int argc, char **argv) {
                 printf("Saved %d-frame %dx%d tracked closeup (org_id=%d) -> %s (+ %s)\n", nf, crop_N, crop_N, target_id, alife_out, json_out);
             }
         } else {
-            CflRecorder *r = cfl_rec_open(alife_out, json_out, "CFL-v2.6-Replay", w->p.N, rec_res, rec_stride, w->p.dt);
+            CflRecorder *r = cfl_rec_open(alife_out, json_out, "CFL-v3-Replay", w->p.N, rec_res, rec_stride, w->p.dt);
             if (r) {
+                cfl_rec_set_export_orgs(r, true);
                 for (int fr = 0; fr < rec_frames; fr++) {
                     if (fr > 0) for (int s = 0; s < rec_stride; s++) step_world_ex(w, mctx);
                     cfl_rec_capture(r, w);

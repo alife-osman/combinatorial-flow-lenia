@@ -5765,12 +5765,64 @@ struct CflRecorder {
     int      rec_N;
     int      n_frames;
     bool     is_closeup;
+    bool     is_quad;
+    bool     export_orgs;
     int      crop_N;
     int      tracked_founder_id;
+    int      quad_founder_ids[4];
     CflAlifeHeader hdr;
     uint8_t *buf;
     float   *cCore, *cProp, *cShell, *cEye, *cGland, *cPredGl, *cGang, *cTox, *cM, *cLin;
 };
+
+void cfl_rec_set_export_orgs(CflRecorder *r, bool enable) {
+    if (r) r->export_orgs = enable;
+}
+
+static void rec_write_hists_and_orgs(FILE *jfp, const CflWorld *w,
+                                     const int c_hist[CFL_MAX_CH + 1],
+                                     const int h_hist[CFL_MAX_H + 1],
+                                     bool export_orgs) {
+    fprintf(jfp, ",\"c_hist\":[");
+    for (int c = 1; c <= CFL_MAX_CH; c++) fprintf(jfp, "%s%d", c > 1 ? "," : "", c_hist[c]);
+    fprintf(jfp, "],\"h_hist\":[");
+    for (int h = 0; h <= CFL_MAX_H; h++) fprintf(jfp, "%s%d", h > 0 ? "," : "", h_hist[h]);
+    fprintf(jfp, "]");
+    if (!export_orgs) return;
+    fprintf(jfp, ",\"orgs\":[");
+    int emitted = 0;
+    for (int i = 0; i < w->max_orgs; i++) {
+        const CflOrg *o = &w->orgs[i];
+        if (!o->alive) continue;
+        int rx = -1;
+        float best_tf = -1.0f;
+        uint32_t flg = 0;
+        for (int c = 1; c < o->genome.n_ch; c++) {
+            if (!o->organ_expressed[c]) continue;
+            CflOrganType tp = o->genome.organs[c].type;
+            if (tp == ORG_PROPULSOR) flg |= 1u;
+            else if (tp == ORG_SHELL) flg |= 2u;
+            else if (tp == ORG_EYESPOT) flg |= 4u;
+            else if (tp == ORG_GANGLION) flg |= 32u;
+            else if (tp == ORG_TOXIN) flg |= 64u;
+            else if (tp == ORG_GLAND) {
+                int grx = o->genome.organs[c].gland_rx;
+                if (grx == RX_PRED) flg |= 8u;
+                if (grx == RX_REEF) flg |= 16u;
+                if (o->genome.organs[c].target_frac > best_tf) {
+                    best_tf = o->genome.organs[c].target_frac;
+                    rx = grx;
+                }
+            }
+        }
+        fprintf(jfp, "%s[%d,%d,%d,%d,%d,%u,%.1f,%.1f,%.1f]",
+                emitted ? "," : "",
+                o->id, o->generation, o->genome.n_ch, o->genome.brain.n_hidden,
+                rx, flg, o->com_wx, o->com_wy, cfl_org_mass(o));
+        emitted++;
+    }
+    fprintf(jfp, "]");
+}
 
 CflRecorder *cfl_rec_open(const char *alife_path, const char *json_path,
                           const char *label, int sim_N, int rec_N, int frame_stride, float dt) {
@@ -5834,6 +5886,8 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
     double m_sum = 0.0, ch_sum = 0.0, h_sum = 0.0;
     int n_alive = 0, max_gen = 0, n_headed = 0;
     int n_prop = 0, n_sh = 0, n_eye = 0, n_gl = 0, n_brn = 0, n_tox = 0;
+    int c_hist[CFL_MAX_CH + 1] = {0};
+    int h_hist[CFL_MAX_H + 1] = {0};
     double asp_sum = 0.0, asym_sum = 0.0;
     float hs_rec = (w->p.hd_scale > 0.5f) ? w->p.hd_scale : 1.0f;
     float sh_m_rec = fmaxf(w->p.shell_drag_mult, 1.0f);
@@ -5842,6 +5896,8 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
         if (!o->alive) continue;
         n_alive++;
         if (o->generation > max_gen) max_gen = o->generation;
+        if (o->genome.n_ch >= 1 && o->genome.n_ch <= CFL_MAX_CH) c_hist[o->genome.n_ch]++;
+        if (o->genome.brain.n_hidden >= 0 && o->genome.brain.n_hidden <= CFL_MAX_H) h_hist[o->genome.brain.n_hidden]++;
         ch_sum += (double)o->genome.n_ch;
         h_sum += (double)o->genome.brain.n_hidden;
         m_sum += cfl_org_mass(o);
@@ -5985,7 +6041,7 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
         "%s  {\"step\":%u,\"mass\":%.1f,\"alive\":%d,\"max_gen\":%d,\"mean_C\":%.2f,\"mean_H\":%.2f,"
         "\"prop_pct\":%.1f,\"shell_pct\":%.1f,\"eye_pct\":%.1f,\"gland_pct\":%.1f,\"brn_pct\":%.1f,\"tox_pct\":%.1f,\"shock\":%d,"
         "\"mean_aspect\":%.3f,\"mean_asym\":%.4f,"
-        "\"mat_pct\":%.2f,\"rf_pct\":%.2f,\"mean_F0\":%.3f,\"mean_F1\":%.3f,\"mean_Fdet\":%.3f,\"rel_dE\":%.2e}",
+        "\"mat_pct\":%.2f,\"rf_pct\":%.2f,\"mean_F0\":%.3f,\"mean_F1\":%.3f,\"mean_Fdet\":%.3f,\"rel_dE\":%.2e",
         (r->n_frames > 0) ? ",\n" : "",
         step, m_sum, n_alive, max_gen,
         ch_sum * inv_n, h_sum * inv_n,
@@ -5995,6 +6051,8 @@ int cfl_rec_capture(CflRecorder *r, const CflWorld *w) {
         100.0 * mat_px / tot, 100.0 * rf_px / tot,
         f0_s / tot, f1_s / tot, fd_s / tot,
         cfl_ledger_rel_err(w));
+    rec_write_hists_and_orgs(r->jfp, w, c_hist, h_hist, r->export_orgs);
+    fprintf(r->jfp, "}");
     r->n_frames++;
     return 1;
 }
@@ -6107,17 +6165,21 @@ int cfl_rec_capture_closeup(CflRecorder *r, const CflWorld *w, int *target_org_i
 
     double m_sum = 0.0, ch_sum = 0.0, h_sum = 0.0;
     int n_alive = 0, max_gen = 0;
-    int n_prop = 0, n_sh = 0, n_eye = 0, n_gl = 0, n_brn = 0;
+    int n_prop = 0, n_sh = 0, n_eye = 0, n_gl = 0, n_brn = 0, n_tox = 0;
+    int c_hist[CFL_MAX_CH + 1] = {0};
+    int h_hist[CFL_MAX_H + 1] = {0};
     for (int i = 0; i < w->max_orgs; i++) {
         const CflOrg *o = &w->orgs[i];
         if (!o->alive) continue;
         n_alive++;
         if (o->generation > max_gen) max_gen = o->generation;
+        if (o->genome.n_ch >= 1 && o->genome.n_ch <= CFL_MAX_CH) c_hist[o->genome.n_ch]++;
+        if (o->genome.brain.n_hidden >= 0 && o->genome.brain.n_hidden <= CFL_MAX_H) h_hist[o->genome.brain.n_hidden]++;
         ch_sum += (double)o->genome.n_ch;
         h_sum += (double)o->genome.brain.n_hidden;
         m_sum += cfl_org_mass(o);
         if (o->genome.brain.n_hidden > CFL_BASE_H) n_brn++;
-        bool hp = false, hs = false, he = false, hg = false;
+        bool hp = false, hs = false, he = false, hg = false, ht = false;
         for (int c = 1; c < o->genome.n_ch; c++) {
             if (!o->organ_expressed[c]) continue;
             CflOrganType tp = o->genome.organs[c].type;
@@ -6125,11 +6187,13 @@ int cfl_rec_capture_closeup(CflRecorder *r, const CflWorld *w, int *target_org_i
             else if (tp == ORG_SHELL) hs = true;
             else if (tp == ORG_EYESPOT) he = true;
             else if (tp == ORG_GLAND) hg = true;
+            else if (tp == ORG_TOXIN) ht = true;
         }
         if (hp) n_prop++;
         if (hs) n_sh++;
         if (he) n_eye++;
         if (hg) n_gl++;
+        if (ht) n_tox++;
 
         // Check if organism tile overlaps the [x0, x0+CN) x [y0, y0+CN) crop window
         int dxo = (o->ox - x0) & maskN;
@@ -6211,18 +6275,260 @@ int cfl_rec_capture_closeup(CflRecorder *r, const CflWorld *w, int *target_org_i
     double inv_n = n_alive > 0 ? 1.0 / (double)n_alive : 0.0;
     fprintf(r->jfp,
         "%s  {\"step\":%u,\"mass\":%.1f,\"alive\":%d,\"max_gen\":%d,\"mean_C\":%.2f,\"mean_H\":%.2f,"
-        "\"prop_pct\":%.1f,\"shell_pct\":%.1f,\"eye_pct\":%.1f,\"gland_pct\":%.1f,\"brn_pct\":%.1f,"
+        "\"prop_pct\":%.1f,\"shell_pct\":%.1f,\"eye_pct\":%.1f,\"gland_pct\":%.1f,\"brn_pct\":%.1f,\"tox_pct\":%.1f,"
         "\"mat_pct\":%.2f,\"rf_pct\":%.2f,\"mean_F0\":%.3f,\"mean_F1\":%.3f,\"mean_Fdet\":%.3f,\"rel_dE\":%.2e,"
-        "\"tracked_id\":%d,\"tracked_x\":%.2f,\"tracked_y\":%.2f,\"tracked_C\":%d,\"tracked_gen\":%d}",
+        "\"tracked_id\":%d,\"tracked_x\":%.2f,\"tracked_y\":%.2f,\"tracked_C\":%d,\"tracked_gen\":%d",
         (r->n_frames > 0) ? ",\n" : "",
         step, m_sum, n_alive, max_gen,
         ch_sum * inv_n, h_sum * inv_n,
         100.0 * n_prop * inv_n, 100.0 * n_sh * inv_n, 100.0 * n_eye * inv_n,
-        100.0 * n_gl * inv_n, 100.0 * n_brn * inv_n,
+        100.0 * n_gl * inv_n, 100.0 * n_brn * inv_n, 100.0 * n_tox * inv_n,
         100.0 * mat_px / tot, 100.0 * rf_px / tot,
         f0_s / tot, f1_s / tot, fd_s / tot,
         cfl_ledger_rel_err(w),
         tid, twx, twy, tC, tgen);
+    rec_write_hists_and_orgs(r->jfp, w, c_hist, h_hist, false);
+    fprintf(r->jfp, "}");
+    r->n_frames++;
+    return 1;
+}
+
+CflRecorder *cfl_rec_open_quad(const char *alife_path, const char *json_path,
+                               const char *label, int sim_N, int pane_crop_N,
+                               int frame_stride, float dt) {
+    if (pane_crop_N <= 0) pane_crop_N = 64;
+    if (pane_crop_N > sim_N / 2) pane_crop_N = sim_N / 2;
+    int rec_N = pane_crop_N * 2;
+    FILE *fp = fopen(alife_path, "wb");
+    FILE *jfp = fopen(json_path, "w");
+    if (!fp || !jfp) { if (fp) fclose(fp); if (jfp) fclose(jfp); return NULL; }
+
+    CflRecorder *r = calloc(1, sizeof(CflRecorder));
+    r->fp = fp; r->jfp = jfp; r->sim_N = sim_N; r->rec_N = rec_N; r->n_frames = 0;
+    r->is_closeup = true; r->is_quad = true; r->crop_N = pane_crop_N;
+
+    memset(&r->hdr, 0, sizeof(r->hdr));
+    memcpy(r->hdr.magic, "ALIFE01", 8);
+    r->hdr.version = 1;
+    r->hdr.sim_N = (uint32_t)sim_N;
+    r->hdr.rec_N = (uint32_t)rec_N;
+    r->hdr.n_channels = 16;
+    r->hdr.n_frames = 0;
+    r->hdr.frame_stride = (uint32_t)(frame_stride > 0 ? frame_stride : 1);
+    r->hdr.dt = dt;
+    r->hdr.max_A = 3.0f;
+    r->hdr.max_W = 1.5f;
+    r->hdr.flags = 15u | 0x10u | 0x20u | 0x40u; // 0x40 = 2x2 quad microscope
+    fwrite(&r->hdr, sizeof(r->hdr), 1, fp);
+
+    fprintf(jfp, "{\"label\":\"%s\",\"sim_N\":%d,\"rec_N\":%d,\"frame_stride\":%d,\"closeup\":true,\"quad\":true,\"crop_N\":%d,\"frames\":[\n",
+            label ? label : "CFL-Quad", sim_N, rec_N, frame_stride, pane_crop_N);
+
+    size_t qtot = (size_t)rec_N * (size_t)rec_N;
+    size_t pbytes = qtot * 4;
+    r->buf     = malloc(pbytes * 4);
+    r->cCore   = calloc(qtot, sizeof(float));
+    r->cProp   = calloc(qtot, sizeof(float));
+    r->cShell  = calloc(qtot, sizeof(float));
+    r->cEye    = calloc(qtot, sizeof(float));
+    r->cGland  = calloc(qtot, sizeof(float));
+    r->cPredGl = calloc(qtot, sizeof(float));
+    r->cGang   = calloc(qtot, sizeof(float));
+    r->cTox    = calloc(qtot, sizeof(float));
+    r->cM      = calloc(qtot, sizeof(float));
+    r->cLin    = calloc(qtot, sizeof(float));
+    return r;
+}
+
+int cfl_rec_capture_quad(CflRecorder *r, const CflWorld *w, int target_org_ids[4]) {
+    if (!r || !w || !r->is_quad) return 0;
+    int N = w->p.N, tot = N * N, T = CFL_TILE_SIZE, maskN = N - 1;
+    int CN = r->crop_N, halfC = CN / 2, RN = r->rec_N;
+    size_t qtot = (size_t)RN * (size_t)RN;
+    size_t pbytes = qtot * 4;
+
+    int x0s[4], y0s[4], tids[4] = {0, 0, 0, 0};
+    for (int q = 0; q < 4; q++) {
+        const CflOrg *target = NULL;
+        int want = target_org_ids ? target_org_ids[q] : 0;
+        if (want > 0) {
+            for (int i = 0; i < w->max_orgs; i++) {
+                if (w->orgs[i].alive && w->orgs[i].id == want) { target = &w->orgs[i]; break; }
+            }
+        }
+        if (!target) {
+            double best = -1e18;
+            int pfid = r->quad_founder_ids[q];
+            for (int pass = 0; pass < 2 && !target; pass++) {
+                for (int i = 0; i < w->max_orgs; i++) {
+                    const CflOrg *o = &w->orgs[i];
+                    if (!o->alive) continue;
+                    if (pass == 0 && pfid > 0 && o->founder_id != pfid) continue;
+                    bool used = false;
+                    for (int j = 0; j < q; j++) if (o->id == tids[j]) used = true;
+                    if (used) continue;
+                    double sc = (double)o->genome.n_ch * 100.0 + (double)o->last_speed * 200.0 + 0.05 * cfl_org_mass(o);
+                    if (sc > best) { best = sc; target = o; }
+                }
+                if (pass == 0 && pfid <= 0) break;
+            }
+        }
+        if (target) {
+            tids[q] = target->id;
+            if (target_org_ids) target_org_ids[q] = target->id;
+            r->quad_founder_ids[q] = target->founder_id;
+            x0s[q] = (((int)lroundf(target->com_wx)) - halfC) & maskN;
+            y0s[q] = (((int)lroundf(target->com_wy)) - halfC) & maskN;
+        } else {
+            x0s[q] = (N / 2 - halfC) & maskN;
+            y0s[q] = (N / 2 - halfC) & maskN;
+        }
+    }
+
+    uint32_t step = (uint32_t)w->step_count;
+    fwrite(&step, 4, 1, r->fp);
+
+    memset(r->cCore,   0, qtot * 4); memset(r->cProp,   0, qtot * 4);
+    memset(r->cShell,  0, qtot * 4); memset(r->cEye,    0, qtot * 4);
+    memset(r->cGland,  0, qtot * 4); memset(r->cPredGl, 0, qtot * 4);
+    memset(r->cGang,   0, qtot * 4); memset(r->cTox,    0, qtot * 4);
+    memset(r->cM,      0, qtot * 4); memset(r->cLin,    0, qtot * 4);
+
+    double m_sum = 0.0, ch_sum = 0.0, h_sum = 0.0;
+    int n_alive = 0, max_gen = 0;
+    int n_prop = 0, n_sh = 0, n_eye = 0, n_gl = 0, n_brn = 0, n_tox = 0;
+    int c_hist[CFL_MAX_CH + 1] = {0};
+    int h_hist[CFL_MAX_H + 1] = {0};
+
+    for (int i = 0; i < w->max_orgs; i++) {
+        const CflOrg *o = &w->orgs[i];
+        if (!o->alive) continue;
+        n_alive++;
+        if (o->generation > max_gen) max_gen = o->generation;
+        if (o->genome.n_ch >= 1 && o->genome.n_ch <= CFL_MAX_CH) c_hist[o->genome.n_ch]++;
+        if (o->genome.brain.n_hidden >= 0 && o->genome.brain.n_hidden <= CFL_MAX_H) h_hist[o->genome.brain.n_hidden]++;
+        ch_sum += (double)o->genome.n_ch;
+        h_sum += (double)o->genome.brain.n_hidden;
+        m_sum += cfl_org_mass(o);
+        if (o->genome.brain.n_hidden > CFL_BASE_H) n_brn++;
+        bool hp = false, hs = false, he = false, hg = false, ht = false;
+        for (int c = 1; c < o->genome.n_ch; c++) {
+            if (!o->organ_expressed[c]) continue;
+            CflOrganType tp = o->genome.organs[c].type;
+            if (tp == ORG_PROPULSOR) hp = true;
+            else if (tp == ORG_SHELL) hs = true;
+            else if (tp == ORG_EYESPOT) he = true;
+            else if (tp == ORG_GLAND) hg = true;
+            else if (tp == ORG_TOXIN) ht = true;
+        }
+        if (hp) n_prop++;
+        if (hs) n_sh++;
+        if (he) n_eye++;
+        if (hg) n_gl++;
+        if (ht) n_tox++;
+
+        float lin_n = (float)((o->founder_id - 1) & 7) / 7.0f;
+        for (int q = 0; q < 4; q++) {
+            int x0 = x0s[q], y0 = y0s[q];
+            int dxo = (o->ox - x0) & maskN;
+            int dyo = (o->oy - y0) & maskN;
+            if ((dxo >= CN && dxo <= N - T) || (dyo >= CN && dyo <= N - T)) continue;
+            int qx = (q & 1) * CN;
+            int qy = ((q >> 1) == 0 ? 1 : 0) * CN; // top panes at higher y in WebGL UV
+            for (int c = 0; c < o->genome.n_ch; c++) {
+                if (!o->organ_expressed[c]) continue;
+                CflOrganType tp = o->genome.organs[c].type;
+                float pred_w = (tp == ORG_GLAND && o->genome.organs[c].gland_rx == RX_PRED) ? 1.0f : 0.0f;
+                const float *ac = o->A[c];
+                for (int ry = 0; ry < CN; ry++) {
+                    int wy = (y0 + ry) & maskN;
+                    int ty = (wy - o->oy) & maskN;
+                    if (ty >= T) continue;
+                    for (int rx = 0; rx < CN; rx++) {
+                        int wx = (x0 + rx) & maskN;
+                        int tx = (wx - o->ox) & maskN;
+                        if (tx >= T) continue;
+                        float v = ac[ty * T + tx];
+                        if (v <= 1e-6f) continue;
+                        int ci = (qy + ry) * RN + (qx + rx);
+                        r->cM[ci] += v; r->cLin[ci] += v * lin_n;
+                        if (tp == ORG_CORE)           r->cCore[ci]  += v;
+                        else if (tp == ORG_PROPULSOR) r->cProp[ci]  += v;
+                        else if (tp == ORG_SHELL)     r->cShell[ci] += v;
+                        else if (tp == ORG_EYESPOT)   r->cEye[ci]   += v;
+                        else if (tp == ORG_GANGLION)  r->cGang[ci]  += v;
+                        else if (tp == ORG_TOXIN)     r->cTox[ci]   += v;
+                        else if (tp == ORG_GLAND) {
+                            r->cGland[ci]  += v;
+                            r->cPredGl[ci] += v * pred_w;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    double f0_s = 0.0, f1_s = 0.0, fd_s = 0.0;
+    int mat_px = 0, rf_px = 0;
+    for (int i = 0; i < tot; i++) {
+        f0_s += (double)w->F0[i]; f1_s += (double)w->F1[i]; fd_s += (double)w->Fdet[i];
+        if (w->B[i] >= 0.05f) mat_px++;
+        if (w->B[i] >= 0.35f) rf_px++;
+    }
+
+    uint8_t *t0 = r->buf, *t1 = r->buf + pbytes, *t2 = r->buf + 2 * pbytes, *t3 = r->buf + 3 * pbytes;
+    for (int q = 0; q < 4; q++) {
+        int x0 = x0s[q], y0 = y0s[q];
+        int qx = (q & 1) * CN;
+        int qy = ((q >> 1) == 0 ? 1 : 0) * CN;
+        for (int ry = 0; ry < CN; ry++) {
+            int wy = (y0 + ry) & maskN;
+            for (int rx = 0; rx < CN; rx++) {
+                int wx = (x0 + rx) & maskN;
+                int wi = wy * N + wx;
+                int ci = (qy + ry) * RN + (qx + rx);
+                int o = ci * 4;
+                float sm = r->cM[ci];
+                float lin_v = (sm > 1e-6f) ? (r->cLin[ci] / sm) : 0.0f;
+                float sbz = 0.5f + 0.5f * (w->w_shallows[wi] - w->w_trench[wi]);
+                t0[o+0] = q8(r->cCore[ci] / 2.5f);
+                t0[o+1] = q8(r->cProp[ci] / 2.5f);
+                t0[o+2] = q8(w->F0[wi]);
+                t0[o+3] = q8(w->B[wi]);
+                t1[o+0] = q8(lin_v);
+                t1[o+1] = q8(w->F1[wi]);
+                t1[o+2] = q8(r->cShell[ci] / 2.0f);
+                t1[o+3] = q8(r->cEye[ci] / 1.5f);
+                t2[o+0] = q8(w->Fdet[wi]);
+                t2[o+1] = q8(r->cGland[ci] / 2.0f);
+                t2[o+2] = q8(r->cPredGl[ci] / 2.0f);
+                t2[o+3] = q8(sbz);
+                t3[o+0] = q8(r->cGang[ci] / 1.5f);
+                t3[o+1] = q8(r->cTox[ci] / 1.5f);
+                t3[o+2] = q8(w->T[wi] * 2.0f);
+                t3[o+3] = 0;
+            }
+        }
+    }
+    fwrite(r->buf, 1, pbytes * 4, r->fp);
+
+    double inv_n = n_alive > 0 ? 1.0 / (double)n_alive : 0.0;
+    fprintf(r->jfp,
+        "%s  {\"step\":%u,\"mass\":%.1f,\"alive\":%d,\"max_gen\":%d,\"mean_C\":%.2f,\"mean_H\":%.2f,"
+        "\"prop_pct\":%.1f,\"shell_pct\":%.1f,\"eye_pct\":%.1f,\"gland_pct\":%.1f,\"brn_pct\":%.1f,\"tox_pct\":%.1f,"
+        "\"mat_pct\":%.2f,\"rf_pct\":%.2f,\"mean_F0\":%.3f,\"mean_F1\":%.3f,\"mean_Fdet\":%.3f,\"rel_dE\":%.2e,"
+        "\"quad_ids\":[%d,%d,%d,%d]",
+        (r->n_frames > 0) ? ",\n" : "",
+        step, m_sum, n_alive, max_gen,
+        ch_sum * inv_n, h_sum * inv_n,
+        100.0 * n_prop * inv_n, 100.0 * n_sh * inv_n, 100.0 * n_eye * inv_n,
+        100.0 * n_gl * inv_n, 100.0 * n_brn * inv_n, 100.0 * n_tox * inv_n,
+        100.0 * mat_px / tot, 100.0 * rf_px / tot,
+        f0_s / tot, f1_s / tot, fd_s / tot,
+        cfl_ledger_rel_err(w),
+        tids[0], tids[1], tids[2], tids[3]);
+    rec_write_hists_and_orgs(r->jfp, w, c_hist, h_hist, false);
+    fprintf(r->jfp, "}");
     r->n_frames++;
     return 1;
 }

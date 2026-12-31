@@ -519,6 +519,11 @@ CflRecorder *cfl_rec_open_closeup(const char *alife_path, const char *json_path,
                                   const char *label, int sim_N, int crop_N,
                                   int frame_stride, float dt);
 int          cfl_rec_capture_closeup(CflRecorder *rec, const CflWorld *w, int *target_org_id);
+CflRecorder *cfl_rec_open_quad(const char *alife_path, const char *json_path,
+                               const char *label, int sim_N, int pane_crop_N,
+                               int frame_stride, float dt);
+int          cfl_rec_capture_quad(CflRecorder *rec, const CflWorld *w, int target_org_ids[4]);
+void         cfl_rec_set_export_orgs(CflRecorder *rec, bool enable);
 int          cfl_rec_close(CflRecorder *rec);
 int          cfl_record_alife(CflWorld *w, const char *alife_path, const char *json_path,
                               const char *label, int n_frames, int stride);

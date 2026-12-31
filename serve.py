@@ -33,23 +33,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             for base_dir, url_prefix in [(RESULTS_DIR, "/results"), (os.path.join(WEB_DIR, "replays"), "/replays")]:
                 if not os.path.isdir(base_dir):
                     continue
-                for fname in sorted(os.listdir(base_dir)):
-                    if not (fname.endswith(".alife") or fname.endswith(".alife.gz")):
-                        continue
-                    fpath = os.path.join(base_dir, fname)
-                    if not os.path.isfile(fpath):
-                        continue
-                    stem = fname[:-9] if fname.endswith(".alife.gz") else fname[:-6]
-                    json_name = stem + ".json"
-                    has_json = os.path.isfile(os.path.join(base_dir, json_name))
-                    st = os.stat(fpath)
-                    items.append({
-                        "name": stem,
-                        "alife": f"{url_prefix}/{fname}",
-                        "json": f"{url_prefix}/{json_name}" if has_json else None,
-                        "bytes": st.st_size,
-                        "mtime": st.st_mtime,
-                    })
+                for dirpath, dirnames, filenames in os.walk(base_dir):
+                    rel_dir = os.path.relpath(dirpath, base_dir)
+                    depth = 0 if rel_dir == "." else rel_dir.count(os.sep) + 1
+                    if depth >= 4:
+                        dirnames[:] = []
+                    dirnames[:] = [d for d in sorted(dirnames) if not d.startswith(".") and d != "ckpt"]
+                    for fname in sorted(filenames):
+                        if not (fname.endswith(".alife") or fname.endswith(".alife.gz")):
+                            continue
+                        fpath = os.path.join(dirpath, fname)
+                        if not os.path.isfile(fpath):
+                            continue
+                        stem = fname[:-9] if fname.endswith(".alife.gz") else fname[:-6]
+                        json_name = stem + ".json"
+                        has_json = os.path.isfile(os.path.join(dirpath, json_name))
+                        rel_stem = stem if rel_dir == "." else f"{rel_dir.replace(os.sep, '/')}/{stem}"
+                        rel_alife = fname if rel_dir == "." else f"{rel_dir.replace(os.sep, '/')}/{fname}"
+                        rel_json = json_name if rel_dir == "." else f"{rel_dir.replace(os.sep, '/')}/{json_name}"
+                        st = os.stat(fpath)
+                        items.append({
+                            "name": rel_stem,
+                            "alife": f"{url_prefix}/{rel_alife}",
+                            "json": f"{url_prefix}/{rel_json}" if has_json else None,
+                            "bytes": st.st_size,
+                            "mtime": st.st_mtime,
+                        })
             items.sort(key=lambda x: x["mtime"], reverse=True)
             payload = json.dumps({"replays": items}).encode("utf-8")
             self.send_response(200)
@@ -96,8 +105,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 if __name__ == "__main__":
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer(("127.0.0.1", PORT), Handler) as httpd:
-        print(f"Combinatorial Flow-Lenia Studio running at http://127.0.0.1:{PORT}")
-        print(f"  CFL Replay Studio     : http://127.0.0.1:{PORT}/cfl.html")
-        print(f"  CFL Live Viewer       : http://127.0.0.1:{PORT}/cfl_live.html  (pair with ./cfl_server)")
+        print(f"ALife Campaign Explorer running at http://127.0.0.1:{PORT}")
+        print(f"  Live WebGL2 Explorer  : http://127.0.0.1:{PORT}/")
+        print(f"  Combinatorial FL Studio: http://127.0.0.1:{PORT}/cfl.html")
         print(f"  Headless Replay Studio: http://127.0.0.1:{PORT}/replay.html")
         httpd.serve_forever()

@@ -22,7 +22,7 @@ CFLAGS := $(SYSROOT_FLAG) -O3 -std=c11 -Wall -Wextra -Isrc
 OBJC_FLAGS := -fobjc-arc
 FRAMEWORKS := -framework Accelerate -framework Metal -framework Foundation
 
-all: exp19_cfl exp19_cfl_hd128 bench_metal_64 bench_metal_128 cfl_server
+all: exp19_cfl exp19_cfl_hd128 bench_metal_64 bench_metal_128 cfl_server cfl_video cfl_video_hd128
 
 exp19_cfl: src/cfl_core.c src/cfl_ckpt.c src/cfl_metal.m experiments/exp19_cfl.c src/cfl_core.h src/cfl_ckpt.h src/cfl_metal.h src/sim_core.h
 	$(CC) $(CFLAGS) $(OBJC_FLAGS) -DCFL_USE_METAL -DCFL_MAX_ORGS=512 \
@@ -48,6 +48,16 @@ cfl_server: src/cfl_core.c src/cfl_metal.m src/cfl_server.c src/cfl_core.h src/c
 	$(CC) $(CFLAGS) $(OBJC_FLAGS) -DCFL_USE_METAL -DCFL_MAX_ORGS=512 \
 		src/cfl_core.c src/cfl_metal.m src/cfl_server.c \
 		$(FRAMEWORKS) -lz -lm -lpthread -o $@
+
+cfl_video: src/cfl_core.c src/cfl_metal.m src/cfl_video.c src/cfl_core.h src/cfl_metal.h src/sim_core.h
+	$(CC) $(CFLAGS) $(OBJC_FLAGS) -DCFL_USE_METAL -DCFL_MAX_ORGS=1024 \
+		src/cfl_core.c src/cfl_metal.m src/cfl_video.c \
+		$(FRAMEWORKS) -lm -lpthread -o $@
+
+cfl_video_hd128: src/cfl_core.c src/cfl_metal.m src/cfl_video.c src/cfl_core.h src/cfl_metal.h src/sim_core.h
+	$(CC) $(CFLAGS) $(OBJC_FLAGS) -DCFL_USE_METAL -DCFL_TILE_SIZE=128 -DCFL_TILE_LOG2=7 -DCFL_MAX_ORGS=1024 \
+		src/cfl_core.c src/cfl_metal.m src/cfl_video.c \
+		$(FRAMEWORKS) -lm -lpthread -o $@
 
 else
 
@@ -95,4 +105,4 @@ test: exp19_cfl
 	bash scripts/test_ckpt_signals.sh
 
 clean:
-	rm -rf exp19_cfl exp19_cfl_hd128 bench_metal_64 bench_metal_128 cfl_server cfl_cuda *.o *.dSYM
+	rm -rf exp19_cfl exp19_cfl_hd128 bench_metal_64 bench_metal_128 cfl_server cfl_video cfl_video_hd128 cfl_cuda *.o *.dSYM

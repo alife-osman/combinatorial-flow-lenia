@@ -402,6 +402,16 @@
   <div class="card">
     <div class="cardTitle"><span>Complexity (C, H) &amp; Pop (N) <span class="compareOnly" style="color:var(--core)">[A]</span></span><span id="ch1Val" class="statVal"></span></div>
     <canvas id="chartComplex" class="chart" width="340" height="68"></canvas>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:2px">
+      <div>
+        <div class="cardTitle" style="font-size:9.5px;margin-bottom:2px"><span>Organs C Dist</span><span id="histCLbl" style="color:var(--core)"></span></div>
+        <canvas id="histC" class="chart" width="166" height="52" style="height:52px"></canvas>
+      </div>
+      <div>
+        <div class="cardTitle" style="font-size:9.5px;margin-bottom:2px"><span>Neurons H Dist</span><span id="histHLbl" style="color:var(--ganglion)"></span></div>
+        <canvas id="histH" class="chart" width="166" height="52" style="height:52px"></canvas>
+      </div>
+    </div>
   </div>
 
   <div class="card">
@@ -764,7 +774,8 @@
       panX: 0,
       panY: 0,
       zoom: 1.0,
-      track: { active: false, tx: 0, ty: 0 },
+      track: { active: false, tx: 0, ty: 0, orgId: 0 },
+      selectedOrg: null,
       dragging: false,
       moved: false,
       downX: 0,
@@ -988,6 +999,65 @@
     ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, H); ctx.stroke();
   }
 
+  function drawHist(id, counts, labels, color, lblElId) {
+    const c = document.getElementById(id);
+    if (!c) return;
+    const ctx = c.getContext('2d');
+    const W = c.width, H = c.height;
+    ctx.fillStyle = '#09101a'; ctx.fillRect(0, 0, W, H);
+    const lblEl = lblElId ? document.getElementById(lblElId) : null;
+    if (!counts || !counts.length) {
+      ctx.fillStyle = '#536884'; ctx.font = '9px monospace';
+      ctx.fillText('No per-frame dist', 8, H / 2 + 3);
+      if (lblEl) lblEl.textContent = '';
+      return;
+    }
+    const maxV = Math.max(1, ...counts);
+    const n = counts.length;
+    const padX = 4, bw = (W - padX * 2) / n;
+    let maxIdx = 0;
+    for (let i = 0; i < n; i++) {
+      if (counts[i] > counts[maxIdx]) maxIdx = i;
+      const bh = (counts[i] / maxV) * (H - 16);
+      const x = padX + i * bw + 1;
+      const y = H - 12 - bh;
+      ctx.fillStyle = counts[i] > 0 ? color : 'rgba(255,255,255,0.06)';
+      ctx.fillRect(x, y, Math.max(2, bw - 2), Math.max(1, bh));
+      if (i % 2 === 0 || n <= 9) {
+        ctx.fillStyle = '#7d93b0'; ctx.font = '8px monospace';
+        ctx.fillText(String(labels[i]), x + 1, H - 2);
+      }
+    }
+    if (lblEl) lblEl.textContent = `mode ${labels[maxIdx]} (${counts[maxIdx]})`;
+  }
+
+  function formatOrgBadge(org) {
+    const rxNames = ['01', '1d', '0d', 'dH', 'Pr', 'Rf'];
+    const [id, gen, C, H, rx, flg, wx, wy, m] = org;
+    const tags = [];
+    if (flg & 1) tags.push('P');
+    if (flg & 2) tags.push('Sh');
+    if (flg & 4) tags.push('Eye');
+    if (flg & 8) tags.push('Pr');
+    else if (flg & 16) tags.push('Rf');
+    else if (rx >= 0 && rx < 6) tags.push(`Gl(${rxNames[rx]})`);
+    if (flg & 32) tags.push('Gng');
+    if (flg & 64) tags.push('Tox');
+    return `<b>#${id}</b> · Gen ${gen} · C=${C} H=${H} · M=${Number(m).toFixed(0)} · [${tags.join('+') || 'Core'}] @ (${Number(wx).toFixed(0)},${Number(wy).toFixed(0)})`;
+  }
+
+  function findNearestOrgInFrame(f, simN, wx, wy, maxR) {
+    if (!f || !Array.isArray(f.orgs) || !f.orgs.length) return null;
+    let best = null, bestD2 = maxR * maxR;
+    for (const o of f.orgs) {
+      let dx = o[6] - wx; if (dx > simN * 0.5) dx -= simN; if (dx < -simN * 0.5) dx += simN;
+      let dy = o[7] - wy; if (dy > simN * 0.5) dy -= simN; if (dy < -simN * 0.5) dy += simN;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestD2) { bestD2 = d2; best = o; }
+    }
+    return best;
+  }
+
   function updateHUD(pane, fr) {
     const ids = pane.hudIds;
     document.getElementById(ids.step).textContent = fr.step.toLocaleString();
@@ -1022,19 +1092,25 @@
       trackedEl.style.display = 'inline';
       const extraC = f.tracked_C != null ? ` C=${f.tracked_C}` : '';
       trackedEl.textContent = `Tracked #${f.tracked_id} @ (${Number(f.tracked_x).toFixed(1)}, ${Number(f.tracked_y).toFixed(1)})${extraC}`;
+    } else if (Array.isArray(f.quad_ids)) {
+      trackedEl.style.display = 'inline';
+      trackedEl.textContent = `Quad Microscope: #${f.quad_ids.join(', #')}`;
     } else {
       trackedEl.style.display = 'none';
     }
 
+    const toxHtml = f.tox_pct != null ? ` <span style="color:var(--toxin)">Tx ${Math.round(f.tox_pct)}%</span>` : '';
     document.getElementById(ids.ch0).innerHTML =
       `<span style="color:var(--prop)">P ${Math.round(f.prop_pct ?? 0)}%</span> ` +
       `<span style="color:var(--shell)">S ${Math.round(f.shell_pct ?? 0)}%</span> ` +
       `<span style="color:var(--eye)">E ${Math.round(f.eye_pct ?? 0)}%</span> ` +
       `<span style="color:var(--gland)">G ${Math.round(f.gland_pct ?? 0)}%</span> ` +
-      `<span style="color:#fff">B ${Math.round(f.brn_pct ?? 0)}%</span>`;
+      `<span style="color:#fff">B ${Math.round(f.brn_pct ?? 0)}%</span>` + toxHtml;
+    const shapeHtml = (f.mean_aspect != null && f.mean_asym != null)
+      ? ` · Asp ${f.mean_aspect.toFixed(2)} Asy ${f.mean_asym.toFixed(2)}` : '';
     document.getElementById(ids.ch1).innerHTML =
       `<span style="color:var(--core)">C=${(f.mean_C ?? 0).toFixed(2)}</span> · ` +
-      `<span style="color:var(--eye)">H=${(f.mean_H ?? 0).toFixed(2)}</span> · N=${f.alive ?? 0}`;
+      `<span style="color:var(--eye)">H=${(f.mean_H ?? 0).toFixed(2)}</span> · N=${f.alive ?? 0}${shapeHtml}`;
     document.getElementById(ids.ch2).innerHTML =
       `<span style="color:var(--f0)">F0 ${(f.mean_F0 ?? 0).toFixed(2)}</span> ` +
       `<span style="color:var(--f1)">F1 ${(f.mean_F1 ?? 0).toFixed(2)}</span> ` +
@@ -1046,6 +1122,7 @@
       { color: '#fbbf24', get: x => x.shell_pct },
       { color: '#f472b6', get: x => x.eye_pct },
       { color: '#a78bfa', get: x => x.gland_pct },
+      { color: '#a3e635', get: x => x.tox_pct },
       { color: '#e2e8f0', get: x => x.brn_pct, dashed: true },
     ], 0, 100);
     drawChart(pane, pane.chartIds.complex, [
@@ -1058,6 +1135,17 @@
       { color: '#d97706', get: x => x.mean_Fdet },
       { color: '#f59e0b', get: x => (x.rf_pct ?? 0) / 20.0, dashed: true },
     ], 0, 1.0);
+    if (pane === paneA) {
+      drawHist('histC', f.c_hist, [1,2,3,4,5,6,7,8,9,10,11,12], '#14d8a4', 'histCLbl');
+      drawHist('histH', f.h_hist, [0,1,2,3,4,5,6,7,8], '#f472b6', 'histHLbl');
+    }
+    if (pane.track.active && pane.track.orgId > 0 && Array.isArray(f.orgs)) {
+      const match = f.orgs.find(o => o[0] === pane.track.orgId);
+      if (match) {
+        pane.selectedOrg = match;
+        pane.inspectorEl.innerHTML = formatOrgBadge(match);
+      }
+    }
   }
 
   function updateDeltaStrip() {
@@ -1118,10 +1206,20 @@
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
     }
     if (pane.track.active) {
-      const com = findToroidalBiomassCOM(fr.planes, N, Math.round(pane.track.tx), Math.round(pane.track.ty), 14);
-      if (com) {
-        pane.track.tx = com.tx;
-        pane.track.ty = com.ty;
+      const fCur = (pane.telemetry && pane.telemetry.frames)
+        ? pane.telemetry.frames[Math.min(pane.curFrame, pane.telemetry.frames.length - 1)] : null;
+      const simN = pane.header.simN || N;
+      const matched = (pane.track.orgId > 0 && fCur && Array.isArray(fCur.orgs))
+        ? fCur.orgs.find(o => o[0] === pane.track.orgId) : null;
+      if (matched) {
+        pane.track.tx = (matched[6] / simN) * N;
+        pane.track.ty = (matched[7] / simN) * N;
+      } else {
+        const com = findToroidalBiomassCOM(fr.planes, N, Math.round(pane.track.tx), Math.round(pane.track.ty), 14);
+        if (com) {
+          pane.track.tx = com.tx;
+          pane.track.ty = com.ty;
+        }
       }
       pane.panX = pane.track.tx / N - 0.5;
       pane.panY = pane.track.ty / N - 0.5;
@@ -1245,17 +1343,35 @@
         const px = Math.min(recN - 1, Math.max(0, Math.floor(uf * recN)));
         const py = Math.min(recN - 1, Math.max(0, Math.floor(vf * recN)));
         const searchR = Math.max(10, Math.round(recN * 0.045));
-        const com = findToroidalBiomassCOM(pane.lastPlanes, recN, px, py, searchR);
-        if (com) {
-          pane.track = { active: true, tx: com.tx, ty: com.ty };
-          pane.panX = pane.track.tx / recN - 0.5;
-          pane.panY = pane.track.ty / recN - 0.5;
-          if (pane.zoom < 2.5 && recN > 64) {
-            pane.zoom = 4.0;
-          }
+        const simN = pane.header.simN || recN;
+        const wxClick = uf * simN, wyClick = vf * simN;
+        const hitOrg = !isCloseup(pane) ? findNearestOrgInFrame(pane.curTelemetryFrame, simN, wxClick, wyClick, Math.max(14, simN * 0.04)) : null;
+        if (hitOrg) {
+          const tx = (hitOrg[6] / simN) * recN;
+          const ty = (hitOrg[7] / simN) * recN;
+          pane.track = { active: true, tx, ty, orgId: hitOrg[0] };
+          pane.selectedOrg = hitOrg;
+          pane.panX = tx / recN - 0.5;
+          pane.panY = ty / recN - 0.5;
+          if (pane.zoom < 2.5 && recN > 64) pane.zoom = 4.0;
+          pane.inspectorEl.innerHTML = formatOrgBadge(hitOrg);
           updateCameraBadges(pane);
           drawGL(pane);
           maybeSyncCameraFrom(pane);
+        } else {
+          const com = findToroidalBiomassCOM(pane.lastPlanes, recN, px, py, searchR);
+          if (com) {
+            pane.track = { active: true, tx: com.tx, ty: com.ty, orgId: 0 };
+            pane.selectedOrg = null;
+            pane.panX = pane.track.tx / recN - 0.5;
+            pane.panY = pane.track.ty / recN - 0.5;
+            if (pane.zoom < 2.5 && recN > 64) {
+              pane.zoom = 4.0;
+            }
+            updateCameraBadges(pane);
+            drawGL(pane);
+            maybeSyncCameraFrom(pane);
+          }
         }
       }
     });
@@ -1399,11 +1515,8 @@
   fetch('/api/replays').then(r => r.json()).then(d => {
     const selA = document.getElementById('replaySelect');
     const selB = document.getElementById('replaySelectB');
-    replayItems = (d.replays || []).sort((a, b) => {
-      const ac = a.name.startsWith('cfl_') ? 0 : 1;
-      const bc = b.name.startsWith('cfl_') ? 0 : 1;
-      return ac - bc || a.name.localeCompare(b.name);
-    });
+    // Preserve newest-first mtime ordering from serve.py (microscope & latest replays at top!)
+    replayItems = (d.replays || []).sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
     replayItems.forEach((it, i) => {
       const label = `${it.name} (${(it.bytes / 1e6).toFixed(1)} MB)`;
       const optA = document.createElement('option');
