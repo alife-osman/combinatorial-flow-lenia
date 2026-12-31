@@ -6624,6 +6624,7 @@ static int mode_evolve(int N, int steps, int target_steps, unsigned int seed, in
                        bool swimmer_start, bool enable_budding, bool enable_mitosis,
                        bool enable_toxin, bool enable_shocks, bool enable_hydro,
                        const char *ckpt_dir, const char *resume_dir, int ckpt_interval_sec,
+                       int snap_every,
                        const char *tl_prefix, int tl_stride, int tl_res,
                        const char *save_out) {
     const char *done_dir = ckpt_dir ? ckpt_dir : resume_dir;
@@ -6729,6 +6730,7 @@ static int mode_evolve(int N, int steps, int target_steps, unsigned int seed, in
     double t0 = last_ckpt_t;
     int next_tl = (tl_stride > 0) ? ((w->step_count / tl_stride + 1) * tl_stride) : effective_target;
     int next_log = (w->step_count / log_every + 1) * log_every;
+    int next_snap = (snap_every > 0) ? ((w->step_count / snap_every + 1) * snap_every) : 0;
     bool preempted = false;
 
     while (w->step_count < effective_target) {
@@ -6742,12 +6744,18 @@ static int mode_evolve(int N, int steps, int target_steps, unsigned int seed, in
             chunk = next_tl - w->step_count;
             if (chunk < 1) chunk = 1;
         }
+        if (snap_every > 0 && w->step_count + chunk > next_snap) {
+            int sc = next_snap - w->step_count;
+            if (sc < 1) sc = 1;
+            if (sc < chunk) chunk = sc;
+        }
         if (cfl_cuda_gpu_step_batch(ctx, w, chunk) != 0) {
             fprintf(stderr, "[cfl_cuda] GPU batch error at step %d\n", w->step_count);
             break;
         }
 
         bool need_sync = (tl_rec && tl_stride > 0 && w->step_count >= next_tl) ||
+                         (snap_every > 0 && w->step_count >= next_snap) ||
                          (w->step_count >= next_log) ||
                          (w->step_count >= effective_target) ||
                          (ckpt_dir && ckpt_interval_sec > 0 && (cuda_now_sec() - last_ckpt_t) >= (double)ckpt_interval_sec) ||
@@ -6766,6 +6774,21 @@ static int mode_evolve(int N, int steps, int target_steps, unsigned int seed, in
                        w->total_kills, cfl_ledger_rel_err(w));
                 fflush(stdout);
                 next_log = (w->step_count / log_every + 1) * log_every;
+            }
+            if (snap_every > 0 && w->step_count >= next_snap) {
+                char snap_path[512];
+                if (ckpt_dir) {
+                    snprintf(snap_path, sizeof(snap_path), "%s/snap_t%d.cfl", ckpt_dir, w->step_count);
+                } else {
+                    snprintf(snap_path, sizeof(snap_path), "snap_t%d.cfl", w->step_count);
+                }
+                if (cfl_ckpt_save_verified(w, snap_path)) {
+                    printf("  [SNAP] Milestone verified save -> %s (t=%d)\n", snap_path, w->step_count);
+                    fflush(stdout);
+                } else {
+                    fprintf(stderr, "  [SNAP] WARNING: failed to save milestone %s\n", snap_path);
+                }
+                next_snap = (w->step_count / snap_every + 1) * snap_every;
             }
             if (cfl_ckpt_sigusr1_pending() || cfl_ckpt_sigterm_pending()) {
                 preempted = true;
@@ -6823,6 +6846,7 @@ int main(int argc, char **argv) {
     const char *ckpt_dir = NULL;
     const char *resume_dir = NULL;
     int ckpt_interval_sec = 180;
+    int snap_every = 0;
     const char *tl_prefix = NULL;
     int tl_stride = 400;
     int tl_res = 256;
@@ -6845,6 +6869,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ckpt-dir") && i + 1 < argc) ckpt_dir = argv[++i];
         else if (!strcmp(argv[i], "--resume-dir") && i + 1 < argc) resume_dir = argv[++i];
         else if (!strcmp(argv[i], "--ckpt-interval-sec") && i + 1 < argc) ckpt_interval_sec = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--snap-every") && i + 1 < argc) snap_every = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--tl-out") && i + 1 < argc) tl_prefix = argv[++i];
         else if (!strcmp(argv[i], "--tl-stride") && i + 1 < argc) tl_stride = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--frame-stride") && i + 1 < argc) tl_stride = atoi(argv[++i]);
@@ -6863,7 +6888,7 @@ int main(int argc, char **argv) {
         return mode_evolve(N, steps, target_steps, seed, max_orgs,
                            swimmer_start, enable_budding, enable_mitosis,
                            enable_toxin, enable_shocks, enable_hydro,
-                           ckpt_dir, resume_dir, ckpt_interval_sec,
+                           ckpt_dir, resume_dir, ckpt_interval_sec, snap_every,
                            tl_prefix, tl_stride, tl_res, save_out);
     }
     fprintf(stderr, "Usage: %s --mode evolve|parity|resume_test ...\n", argv[0]);

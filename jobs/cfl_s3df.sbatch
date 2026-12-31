@@ -55,6 +55,7 @@ SEEDS="${SEEDS:-19001}"
 WORLD_N="${WORLD_N:-512}"
 TARGET_STEPS="${TARGET_STEPS:-400000}"
 CKPT_INTERVAL_SEC="${CKPT_INTERVAL_SEC:-180}"
+SNAP_EVERY="${SNAP_EVERY:-100000}"
 TL_RES="${TL_RES:-256}"
 TL_STRIDE="${TL_STRIDE:-400}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
@@ -119,7 +120,11 @@ FRAME_BYTES=$(( 4 + TL_RES * TL_RES * 4 * N_PLANES ))
 FRAMES_EST=$(( (TARGET_STEPS / TL_STRIDE) + 1 ))
 REPLAY_BYTES_EST=$(( N_SEEDS * FRAMES_EST * FRAME_BYTES ))
 REPLAY_MB_EST=$(( (REPLAY_BYTES_EST + 1048575) / 1048576 ))
-CKPT_MB_EST=$(( N_SEEDS * 64 )) # ~2 alternating checkpoints per seed
+N_SNAPS_EST=0
+if [ "${SNAP_EVERY}" -gt 0 ] 2>/dev/null; then
+    N_SNAPS_EST=$(( TARGET_STEPS / SNAP_EVERY ))
+fi
+CKPT_MB_EST=$(( N_SEEDS * (2 + N_SNAPS_EST) * 32 )) # 2 alternating ckpts + milestone snaps (~32 MB each at 512x512)
 PROJ_TOTAL_GB=$(( USED_GB + (REPLAY_MB_EST + CKPT_MB_EST + 1023) / 1024 ))
 
 echo "[QUOTA] WekaFS user scratch used=${USED_GB} GB / ${QUOTA_GB} GB limit"
@@ -215,6 +220,7 @@ for S in "${SEED_ARR[@]}"; do
         --ckpt-dir "${CKPT_DIR}" \
         --resume-dir "${CKPT_DIR}" \
         --ckpt-interval-sec "${CKPT_INTERVAL_SEC}" \
+        --snap-every "${SNAP_EVERY}" \
         --tl-out "${TL_PREFIX}" \
         --tl-res "${TL_RES}" \
         --tl-stride "${TL_STRIDE}" \
