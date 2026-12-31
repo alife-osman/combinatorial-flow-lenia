@@ -166,6 +166,9 @@ struct CflCudaCfg {
     int32_t active_shock;
     int32_t active_shock_quad;
     float u_bg_scale;
+    uint32_t enable_hydro_shape;
+    float kappa_yaw;
+    float k_form;
 };
 
 struct CflCudaKernelSpec {
@@ -279,6 +282,10 @@ struct CflCudaOrgMeta {
     float pain_accum;
     float prev_total_mass;
     float last_speed;
+    float last_swim_fwd;
+    float ell_yaw;
+    float form_ex;
+    float mu_hydro;
     float dipole_dist;
     float com_wx, com_wy;
     float eye_com_wx, eye_com_wy;
@@ -1732,6 +1739,8 @@ __global__ void k_frot_com_and_compute(
     const CflCudaCfg * __restrict__ cfg_ptr,
     CflCudaOrgMeta * __restrict__ metas,
     const float * __restrict__ buf_M_loc,
+    const float * __restrict__ buf_M_own,
+    const float * __restrict__ buf_M_sh,
     float2 * __restrict__ buf_frot)
 {
     __shared__ float2 s_lx[256];
@@ -1748,19 +1757,18 @@ __global__ void k_frot_com_and_compute(
     const float hs_m2 = (cfg.hd_scale > 0.5f) ? cfg.hd_scale : 1.0f;
     const float hs2_m2 = hs_m2 * hs_m2;
     const float u_turn = m.has_expressed_prop ? m.nn_out1 : 0.0f;
-    const bool do_rot = (m.has_expressed_prop && fabsf(u_turn) > 1e-5f && m.m_loc_tot > 1e-6f);
-    const bool do_ext = (!do_rot && m.has_m2_phi && m.m_loc_tot > 185.0f * hs2_m2);
-
-    if (!do_rot && !do_ext) {
-        if (tid == 0) m.has_rot = 0u;
-        return;
-    }
-
     const uint32_t T = cfg.T, ttot = cfg.ttot;
     const float *ML = buf_M_loc + (size_t)slot * ttot;
+    const float *MO = buf_M_own + (size_t)slot * ttot;
+    const float *MS = buf_M_sh  + (size_t)slot * ttot;
     float2 *frot = buf_frot + (size_t)slot * ttot;
 
-    if (do_rot) {
+    float ell_yaw = 0.0f;
+    float form_ex = 0.0f;
+    float mu_hydro = 1.0f;
+    float u_yaw = 0.0f;
+    float cx = 0.0f, cy = 0.0f, lm = 0.0f;
+    if (m.has_expressed_prop && m.m_loc_tot > 1e-6f) {
         float2 ax = make_float2(0.0f, 0.0f), ay = make_float2(0.0f, 0.0f), am = make_float2(0.0f, 0.0f);
         for (uint32_t idx = tid; idx < ttot; idx += tg_size) {
             float ml = ML[idx];
@@ -1781,11 +1789,96 @@ __global__ void k_frot_com_and_compute(
             }
             __syncthreads();
         }
-        float lm = s_lm[0].x + s_lm[0].y;
-        float cx = (s_lx[0].x + s_lx[0].y) / lm;
-        float cy = (s_ly[0].x + s_ly[0].y) / lm;
+        lm = s_lm[0].x + s_lm[0].y;
+        if (lm > 1e-9f) {
+            cx = (s_lx[0].x + s_lx[0].y) / lm;
+            cy = (s_ly[0].x + s_ly[0].y) / lm;
+            if (m.has_heading != 0u && cfg.enable_hydro_shape != 0u) {
+                float R_eff = (m.R > 1.0f ? m.R : 8.0f) * hs_m2;
+                float hx = m.heading_x, hy = m.heading_y;
+                float lx = -hy, ly = hx;
+                float sh_m = fmaxf(cfg.shell_drag_mult, 1.0f);
+                bool has_sh = (m.has_shell & 1u) != 0u;
+                float2 an1 = make_float2(0.0f, 0.0f), an2 = make_float2(0.0f, 0.0f), aden = make_float2(0.0f, 0.0f);
+                float2 axp = make_float2(0.0f, 0.0f), avp = make_float2(0.0f, 0.0f), avl  = make_float2(0.0f, 0.0f);
+                for (uint32_t idx = tid; idx < ttot; idx += tg_size) {
+                    float mo = MO[idx];
+                    if (mo <= 0.0f) continue;
+                    float msh = has_sh ? MS[idx] : 0.0f;
+                    float wd = (mo - msh) + sh_m * msh;
+                    float dx = (float)(idx % T) - cx;
+                    float dy = (float)(idx / T) - cy;
+                    float rp = dx * hx + dy * hy;
+                    float yl = dx * lx + dy * ly;
+                    an1  = neumaier_add(an1, wd * yl);
+                    an2  = neumaier_add(an2, wd * yl * fabsf(yl));
+                    aden = neumaier_add(aden, wd);
+                    axp  = neumaier_add(axp, wd * rp);
+                    avp  = neumaier_add(avp, wd * rp * rp);
+                    avl  = neumaier_add(avl, wd * yl * yl);
+                }
+                s_lx[tid] = an1; s_ly[tid] = an2; s_lm[tid] = aden;
+                __syncthreads();
+                for (uint32_t s = tg_size >> 1; s > 0; s >>= 1) {
+                    if (tid < s) {
+                        s_lx[tid] = neumaier_combine(s_lx[tid], s_lx[tid + s]);
+                        s_ly[tid] = neumaier_combine(s_ly[tid], s_ly[tid + s]);
+                        s_lm[tid] = neumaier_combine(s_lm[tid], s_lm[tid + s]);
+                    }
+                    __syncthreads();
+                }
+                float num1_v = s_lx[0].x + s_lx[0].y;
+                float num2_v = s_ly[0].x + s_ly[0].y;
+                float den    = s_lm[0].x + s_lm[0].y;
+                __syncthreads();
+                s_lx[tid] = axp; s_ly[tid] = avp; s_lm[tid] = avl;
+                __syncthreads();
+                for (uint32_t s = tg_size >> 1; s > 0; s >>= 1) {
+                    if (tid < s) {
+                        s_lx[tid] = neumaier_combine(s_lx[tid], s_lx[tid + s]);
+                        s_ly[tid] = neumaier_combine(s_ly[tid], s_ly[tid + s]);
+                        s_lm[tid] = neumaier_combine(s_lm[tid], s_lm[tid + s]);
+                    }
+                    __syncthreads();
+                }
+                float sum_xp   = s_lx[0].x + s_lx[0].y;
+                float var_par  = s_ly[0].x + s_ly[0].y;
+                float var_perp = s_lm[0].x + s_lm[0].y;
+                if (den > 1e-6f) {
+                    float ell1 = num1_v / (den * R_eff);
+                    float ell2 = num2_v / (den * R_eff * R_eff);
+                    ell_yaw = c_clampf(ell1 + 0.65f * ell2, -1.0f, 1.0f);
+                    float x_cp = c_clampf(sum_xp / (den * R_eff), -1.0f, 1.0f);
+                    float stab_mult = c_clampf(1.0f + 0.50f * x_cp, 0.55f, 1.45f);
+                    if (cfg.kappa_yaw > 0.0f) {
+                        u_yaw = c_clampf(cfg.kappa_yaw * stab_mult * m.last_swim_fwd * ell_yaw, -1.25f, 1.25f);
+                    }
+                    float fineness = c_clampf(sqrtf((var_perp / den + 1.0f) / (var_par / den + 1.0f)), 0.30f, 3.0f);
+                    form_ex = fmaxf(0.0f, fineness - 0.60f);
+                    if (cfg.k_form > 0.0f && form_ex > 0.0f) {
+                        mu_hydro = 1.0f / (1.0f + cfg.k_form * form_ex);
+                    }
+                }
+            }
+        }
+    }
+    if (tid == 0) {
+        m.ell_yaw = ell_yaw;
+        m.form_ex = form_ex;
+        m.mu_hydro = mu_hydro;
+    }
+    const float u_rot = u_turn + u_yaw;
+    const bool do_rot = (m.has_expressed_prop && fabsf(u_rot) > 1e-5f && lm > 1e-9f);
+    const bool do_ext = (!do_rot && m.has_m2_phi && m.m_loc_tot > 185.0f * hs2_m2);
+
+    if (!do_rot && !do_ext) {
+        if (tid == 0) m.has_rot = 0u;
+        return;
+    }
+
+    if (do_rot) {
         float prop_ratio = m.m_prop_tot / (m.m_loc_tot + 1e-6f);
-        float gain = cfg.kappa_turn * u_turn * prop_ratio * m.mu_pas;
+        float gain = cfg.kappa_turn * u_rot * prop_ratio * m.mu_pas;
         float max_frot = cfg.max_rot_disp / cfg.dt;
 
         float2 afx = make_float2(0.0f, 0.0f), afy = make_float2(0.0f, 0.0f);
@@ -1964,7 +2057,7 @@ __global__ void k_flow_disp_core(
 
         float2 gu = sobel_u_at(U0, x, y, T, maskT);
         float2 gm = GM[idx];
-        float mob = mu_drag * m.mu_pas;
+        float mob = mu_drag * m.mu_pas * m.mu_hydro;
         float fx = mob * ((1.0f - alpha) * fscale * gu.x - alpha * rscale * gm.x + fwx);
         float fy = mob * ((1.0f - alpha) * fscale * gu.y - alpha * rscale * gm.y + fwy);
         if (m.has_rot) {
@@ -2037,7 +2130,8 @@ __global__ void k_flow_disp_core(
         float vx_com = m.d_core_rel_x / dt;
         float vy_com = m.d_core_rel_y / dt;
         float v2_com = vx_com * vx_com + vy_com * vy_com;
-        float cd_drag = 1.0f + 0.5f * m.shell_frac;
+        m.last_swim_fwd = (m.has_heading != 0u) ? (vx_com * m.heading_x + vy_com * m.heading_y) : 0.0f;
+        float cd_drag = 1.0f + 0.5f * m.shell_frac + 0.45f * m.form_ex + 2.5f * m.ell_yaw * m.ell_yaw;
         float u_turn = m.has_expressed_prop ? m.nn_out1 : 0.0f;
         float rot_rate = m.has_rot ? (0.008f * u_turn * u_turn * (m.m_prop_tot / (m.m_loc_tot + 1e-6f))) : 0.0f;
         float work_frac = c_clampf((cfg.mu_move * cd_drag * v2_com + rot_rate) * dt, 0.0f, 0.25f);
@@ -2114,7 +2208,7 @@ __global__ void k_flow_disp_other(
     float2 gm = GM[idx];
     float fscale = m.flow_scale * cfg.hd_scale;
     float rscale = cfg.disable_steric ? 0.0f : (m.rep_scale * cfg.rep_scale_mult * cfg.hd_scale);
-    float mob = mu_drag * m.mu_pas;
+    float mob = mu_drag * m.mu_pas * m.mu_hydro;
     float fx = mob * ((1.0f - alpha) * fscale * gu.x - alpha * rscale * gm.x + fwx);
     float fy = mob * ((1.0f - alpha) * fscale * gu.y - alpha * rscale * gm.y + fwy);
     if (m.has_rot) {
@@ -4997,6 +5091,9 @@ static void sync_cuda_cfg(CflCudaCtx *ctx, const CflWorld *w) {
     c->active_shock = (int32_t)sh_t;
     c->active_shock_quad = (int32_t)sh_q;
     c->u_bg_scale = (sh_t == SHOCK_STORM && w->p.storm_mult > 1.0f) ? w->p.storm_mult : 1.0f;
+    c->enable_hydro_shape = w->p.enable_hydro_shape ? 1u : 0u;
+    c->kappa_yaw = w->p.kappa_yaw;
+    c->k_form = w->p.k_form;
 }
 
 CflCudaCtx *cfl_cuda_create(const CflWorld *w, int *out_err) {
@@ -5363,6 +5460,10 @@ static int cuda_upload_orgs(CflCudaCtx *ctx, const CflWorld *w, bool upload_kern
         m->prev_com_wy = org->prev_com_wy;
         m->has_prev_com = org->has_prev_com ? 1u : 0u;
         m->last_speed = org->last_speed;
+        m->last_swim_fwd = org->last_swim_fwd;
+        m->ell_yaw = 0.0f;
+        m->form_ex = 0.0f;
+        m->mu_hydro = 1.0f;
         m->dipole_dist = org->dipole_dist;
         m->clean_steps = org->clean_steps;
         m->last_mass = org->last_mass;
@@ -5550,6 +5651,7 @@ int cfl_cuda_download_orgs(CflCudaCtx *ctx, CflWorld *w, bool download_kinematic
         org->kernels_dirty = (m->kernels_dirty != 0u);
         org->has_oriented_kernels = (m->has_oriented_kernels != 0u);
         org->last_kernel_heading_ang = m->last_kernel_heading_ang;
+        org->last_swim_fwd = m->last_swim_fwd;
         memcpy(org->nn_state, m->nn_state, sizeof(org->nn_state));
         memcpy(org->nn_in, m->nn_in, sizeof(org->nn_in));
         org->nn_out[0] = m->nn_out0; org->nn_out[1] = m->nn_out1; org->nn_out[2] = m->nn_out2;
@@ -5645,6 +5747,7 @@ int cfl_cuda_download_world(CflCudaCtx *ctx, CflWorld *w) {
         org->has_heading = (m->has_heading != 0u);
         org->dipole_dist = m->dipole_dist;
         org->last_speed = m->last_speed;
+        org->last_swim_fwd = m->last_swim_fwd;
         org->clean_steps = m->clean_steps;
         org->last_mass = m->last_mass;
         org->peak_mass = m->peak_mass;
@@ -5653,6 +5756,7 @@ int cfl_cuda_download_world(CflCudaCtx *ctx, CflWorld *w) {
         org->kernels_dirty = (m->kernels_dirty != 0u);
         org->has_oriented_kernels = (m->has_oriented_kernels != 0u);
         org->last_kernel_heading_ang = m->last_kernel_heading_ang;
+        org->last_swim_fwd = m->last_swim_fwd;
         memcpy(org->nn_state, m->nn_state, sizeof(org->nn_state));
         memcpy(org->nn_in, m->nn_in, sizeof(org->nn_in));
         org->nn_out[0] = m->nn_out0; org->nn_out[1] = m->nn_out1; org->nn_out[2] = m->nn_out2;
@@ -5814,7 +5918,7 @@ static int cuda_dispatch_pass_a_core(CflCudaCtx *ctx, uint32_t active_span, uint
     CUDA_CHECK(cudaGetLastError());
 
     k_frot_com_and_compute<<<active_span, 256>>>(
-        ctx->d_cfg, ctx->d_metas, ctx->d_M_loc, ctx->d_frot);
+        ctx->d_cfg, ctx->d_metas, ctx->d_M_loc, ctx->d_M_own, ctx->d_M_sh, ctx->d_frot);
     CUDA_CHECK(cudaGetLastError());
 
     /* 7. Flow displacements (Step a-d) + Gather Reintegration + Work/Caps/Margin */
@@ -6518,7 +6622,7 @@ static int mode_resume_test(int N, int steps, unsigned int seed, bool swimmer_st
 
 static int mode_evolve(int N, int steps, int target_steps, unsigned int seed, int max_orgs_arg,
                        bool swimmer_start, bool enable_budding, bool enable_mitosis,
-                       bool enable_toxin, bool enable_shocks,
+                       bool enable_toxin, bool enable_shocks, bool enable_hydro,
                        const char *ckpt_dir, const char *resume_dir, int ckpt_interval_sec,
                        const char *tl_prefix, int tl_stride, int tl_res,
                        const char *save_out) {
@@ -6571,6 +6675,7 @@ static int mode_evolve(int N, int steps, int target_steps, unsigned int seed, in
         p.enable_pde_mitosis = enable_mitosis;
         p.enable_toxin = enable_toxin;
         p.enable_shocks = enable_shocks;
+        p.enable_hydro_shape = enable_hydro;
 
         w = cfl_create(&p);
         CflGenome g0 = swimmer_start ? cfl_founder_proto_swimmer() : cfl_founder_proto_cell();
@@ -6714,6 +6819,7 @@ int main(int argc, char **argv) {
     bool enable_mitosis = true;
     bool enable_toxin = true;
     bool enable_shocks = true;
+    bool enable_hydro = true;
     const char *ckpt_dir = NULL;
     const char *resume_dir = NULL;
     int ckpt_interval_sec = 180;
@@ -6735,6 +6841,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--budding")) enable_budding = true;
         else if (!strcmp(argv[i], "--no-toxin")) enable_toxin = false;
         else if (!strcmp(argv[i], "--no-shocks")) enable_shocks = false;
+        else if (!strcmp(argv[i], "--no-hydro")) enable_hydro = false;
         else if (!strcmp(argv[i], "--ckpt-dir") && i + 1 < argc) ckpt_dir = argv[++i];
         else if (!strcmp(argv[i], "--resume-dir") && i + 1 < argc) resume_dir = argv[++i];
         else if (!strcmp(argv[i], "--ckpt-interval-sec") && i + 1 < argc) ckpt_interval_sec = atoi(argv[++i]);
@@ -6755,7 +6862,7 @@ int main(int argc, char **argv) {
     } else if (!strcmp(mode, "evolve")) {
         return mode_evolve(N, steps, target_steps, seed, max_orgs,
                            swimmer_start, enable_budding, enable_mitosis,
-                           enable_toxin, enable_shocks,
+                           enable_toxin, enable_shocks, enable_hydro,
                            ckpt_dir, resume_dir, ckpt_interval_sec,
                            tl_prefix, tl_stride, tl_res, save_out);
     }

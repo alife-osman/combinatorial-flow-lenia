@@ -190,6 +190,9 @@ typedef struct {
     bool  has_prev_com;
     float prev_com_wx, prev_com_wy;
     float last_speed;                       // Clean-window speed (px/step)
+    float last_swim_fwd;                    // Fluid-relative forward swimming velocity (px/unit-time, Galilean invariant!)
+    float last_aspect;                      // Hydrodynamic fineness aspect L_par / W_perp (>1 streamlined torpedo)
+    float last_asym;                        // Signed lateral drag asymmetry ell_yaw in [-1, 1] (0 = bilateral symmetry)
     int   clean_steps;
     float last_mass;
     float peak_mass;
@@ -355,6 +358,9 @@ typedef struct {
     int   shock_dur;           // 4000   duration of each shock episode
     float storm_mult;          // 2.5f   gyre current multiplier during SHOCK_STORM
     float upwell_frac;         // 0.45f  iso-energetic F0->F1/Fdet upwelling fraction during SHOCK_UPWELL
+    bool  enable_hydro_shape;  // true   3-moment shape-coupled hydrodynamics (form drag + yaw torque + weathercock)
+    float kappa_yaw;           // 4.50f  hydrodynamic yaw torque from lateral drag asymmetry
+    float k_form;              // 0.35f  frontal cross-section form-drag coefficient on max(0, W_perp/L_par - 0.60)
 } CflParams;
 
 typedef struct {

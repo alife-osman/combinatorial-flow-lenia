@@ -1959,6 +1959,106 @@ static int test_v3_p2_snapshot_and_ko(void) {
     return pass;
 }
 
+static int test_v3_p2_hydro_sculpting(void) {
+    printf("\n[P2.6] 3-Moment Shape-Coupled Hydrodynamics (Yaw Torque, Fineness Form Drag & Galilean Invariance)\n");
+    // 1. Bilateral symmetry vs left/right lopsided Shell swimmers (zero CTRNN turn!)
+    double d_ang[3] = {0.0, 0.0, 0.0};
+    double h_work[3] = {0.0, 0.0, 0.0};
+    double max_rdE = 0.0;
+    const float sh_angles[3] = { 0.0f, +1.35f, -1.35f };
+    for (int k = 0; k < 3; k++) {
+        CflParams p = cfl_default_params(128, 32500u + (unsigned)k);
+        p.enable_food = false; p.enable_wisps = false; p.enable_biomes = false;
+        p.enable_predation = false; p.enable_budding = false; p.enable_pde_mitosis = false;
+        p.enable_senescence = false; p.enable_shocks = false;
+        p.force_ctrnn_override = true;
+        p.forced_nn_out[0] = 0.8f; // steady forward thrust
+        p.forced_nn_out[1] = 0.0f; // ZERO muscular steering -> pure hydrodynamic yaw!
+        CflWorld *w = cfl_create(&p);
+        CflGenome g = cfl_founder_proto_swimmer();
+        cfl_add_organ(&g, ORG_SHELL, NULL);
+        for (int c = 1; c < g.n_ch; c++) {
+            if (g.organs[c].type == ORG_SHELL) {
+                g.organs[c].target_frac = 0.28f;
+                g.organs[c].init_angle = sh_angles[k];
+                g.organs[c].init_radius = 0.80f;
+                g.organs[c].h_bilat = 0.0f;
+                g.organs[c].h_from_prop = 0.0f;
+            }
+        }
+        cfl_sort_organs(&g);
+        int sl = cfl_seed_adult(w, &g, 64.0f, 64.0f, 0.0f, 90.0f);
+        cfl_reset_ledger(w);
+        float a0 = atan2f(w->orgs[sl].heading_y, w->orgs[sl].heading_x);
+        for (int s = 0; s < 80; s++) cfl_step(w);
+        float a1 = atan2f(w->orgs[sl].heading_y, w->orgs[sl].heading_x);
+        float da = a1 - a0;
+        while (da >  3.14159265f) da -= 6.2831853f;
+        while (da < -3.14159265f) da += 6.2831853f;
+        d_ang[k] = (double)da;
+        h_work[k] = w->ledger.H;
+        double rdE = cfl_ledger_rel_err(w);
+        if (rdE > max_rdE) max_rdE = rdE;
+        cfl_destroy(w);
+    }
+
+    // 2. Frontal fineness form drag: streamlined torpedo (a2=+0.65) vs wide hammerhead (a2=-0.65)
+    double dist_torp = 0.0, dist_wide = 0.0;
+    for (int k = 0; k < 2; k++) {
+        CflParams p = cfl_default_params(128, 32510u + (unsigned)k);
+        p.enable_food = false; p.enable_wisps = false; p.enable_biomes = false;
+        p.enable_predation = false; p.enable_budding = false; p.enable_pde_mitosis = false;
+        p.enable_senescence = false; p.enable_shocks = false;
+        p.force_ctrnn_override = true;
+        p.forced_nn_out[0] = 0.8f; p.forced_nn_out[1] = 0.0f;
+        CflWorld *w = cfl_create(&p);
+        CflGenome g = cfl_founder_proto_swimmer();
+        // Shape-only comparison: same Core/Propulsor, add symmetric Shell stretched parallel vs perpendicular!
+        cfl_add_organ(&g, ORG_SHELL, NULL);
+        for (int c = 1; c < g.n_ch; c++) {
+            if (g.organs[c].type == ORG_SHELL) {
+                g.organs[c].target_frac = 0.28f;
+                g.organs[c].init_angle = 0.0f;
+                g.organs[c].init_radius = 0.55f;
+                g.organs[c].h_bilat = (k == 0) ? -0.60f : +1.10f;
+                g.organs[c].asym_a2 = (k == 0) ? +0.65f : -0.65f;
+            }
+        }
+        cfl_sort_organs(&g);
+        int sl = cfl_seed_adult(w, &g, 40.0f, 64.0f, 0.0f, 90.0f);
+        float x0 = w->orgs[sl].com_wx;
+        for (int s = 0; s < 100; s++) cfl_step(w);
+        double dx = (double)(w->orgs[sl].com_wx - x0);
+        if (dx < -64.0) dx += 128.0;
+        if (k == 0) dist_torp = dx; else dist_wide = dx;
+        cfl_destroy(w);
+    }
+
+    // 3. Galilean invariance: lopsided stationary cell drifting in gyre has zero yaw
+    double gyre_asym_ok = 1.0;
+    {
+        CflParams p = cfl_default_params(128, 32520u);
+        p.enable_food = false; p.enable_wisps = false; p.enable_biomes = true;
+        p.enable_predation = false; p.enable_budding = false; p.enable_pde_mitosis = false;
+        p.enable_senescence = false; p.enable_shocks = false;
+        CflWorld *w = cfl_create(&p);
+        CflGenome gc = cfl_founder_proto_cell();
+        int sl = cfl_seed_adult(w, &gc, 64.0f, 32.0f, 0.0f, 60.0f);
+        for (int s = 0; s < 25; s++) cfl_step(w);
+        if (fabsf(w->orgs[sl].last_swim_fwd) > 1e-4f) gyre_asym_ok = 0.0;
+        cfl_destroy(w);
+    }
+
+    bool sym_ok    = (fabs(d_ang[0]) < 0.02);
+    bool yaw_ok    = (d_ang[1] > 0.06 && d_ang[2] < -0.06 && fabs(d_ang[1] + d_ang[2]) < 0.03);
+    bool form_ok   = (dist_torp > dist_wide + 0.3);
+    bool cons_ok   = (max_rdE < 1e-6 && gyre_asym_ok > 0.5);
+    int pass = (sym_ok && yaw_ok && form_ok && cons_ok);
+    printf("  dAng(sym=%+.3f L=%+.3f R=%+.3f rad) | H(sym=%.2f L=%.2f) | dist(torp=%.2f > wide=%.2f) | rel|dE|=%.1e | %s\n",
+           d_ang[0], d_ang[1], d_ang[2], h_work[0], h_work[1], dist_torp, dist_wide, max_rdE, pass ? "PASS" : "FAIL");
+    return pass;
+}
+
 static int test_v3_p2_mode(void) {
     printf("\n=== COMBINATORIAL FLOW-LENIA v3.0 PHASE 2 VERIFICATION (`--mode test_v3_p2`) ===\n");
     int t1 = test_v3_p2_exploit_and_ganglion();
@@ -1966,11 +2066,12 @@ static int test_v3_p2_mode(void) {
     int t3 = test_v3_p2_ink_plume_and_kin();
     int t4 = test_v3_p2_aperiodic_shocks();
     int t5 = test_v3_p2_snapshot_and_ko();
-    int tot = t1 + t2 + t3 + t4 + t5;
+    int t6 = test_v3_p2_hydro_sculpting();
+    int tot = t1 + t2 + t3 + t4 + t5 + t6;
     printf("\n=========================================================\n");
-    printf("  v3.0 PHASE 2 SUMMARY: %d/5 PASSED\n", tot);
+    printf("  v3.0 PHASE 2 SUMMARY: %d/6 PASSED\n", tot);
     printf("=========================================================\n");
-    return (tot == 5) ? 0 : 1;
+    return (tot == 6) ? 0 : 1;
 }
 
 // =========================================================================
@@ -2229,7 +2330,7 @@ static void recover_alife_in_dir(const char *dir) {
 static void run_evolve(int N, int steps, int target_steps, unsigned int seed, int n_threads, int max_orgs_arg,
                        bool use_metal, bool hd2x, bool swimmer_start, bool skip_ko,
                        bool enable_budding, bool enable_mitosis, int mitosis_mode,
-                       bool enable_toxin, bool enable_shocks,
+                       bool enable_toxin, bool enable_shocks, bool enable_hydro,
                        const char *load_in, const char *save_out, const char *ckpt_prefix,
                        const char *ckpt_dir, const char *resume_dir, int ckpt_interval_sec,
                        const char *alife_out, const char *json_out, int rec_frames, int rec_stride,
@@ -2274,6 +2375,7 @@ static void run_evolve(int N, int steps, int target_steps, unsigned int seed, in
     p.pde_mitosis_mode = mitosis_mode;
     p.enable_toxin = enable_toxin;
     p.enable_shocks = enable_shocks;
+    p.enable_hydro_shape = enable_hydro;
     if (hd2x) {
         if (CFL_TILE_SIZE < 128) {
             fprintf(stderr, "ERROR: --hd2x requires binary built with -DCFL_TILE_SIZE=128 -DCFL_TILE_LOG2=7!\n");
@@ -2677,6 +2779,7 @@ int main(int argc, char **argv) {
     int  mitosis_mode = 0;
     bool enable_toxin = true;
     bool enable_shocks = true;
+    bool enable_hydro = true;
     const char *alife_out = NULL;
     const char *json_out = NULL;
     const char *save_out = NULL;
@@ -2728,6 +2831,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--mitosis-mode") && i + 1 < argc) mitosis_mode = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--no-toxin")) enable_toxin = false;
         else if (!strcmp(argv[i], "--no-shocks")) enable_shocks = false;
+        else if (!strcmp(argv[i], "--no-hydro")) enable_hydro = false;
         else if (!strcmp(argv[i], "--alife") && i + 1 < argc) alife_out = argv[++i];
         else if (!strcmp(argv[i], "--json") && i + 1 < argc) json_out = argv[++i];
         else if (!strcmp(argv[i], "--save") && i + 1 < argc) save_out = argv[++i];
@@ -2847,7 +2951,7 @@ int main(int argc, char **argv) {
     } else if (!strcmp(mode, "evolve")) {
         run_evolve(N, steps, target_steps, seed, n_threads, max_orgs_arg, use_metal, hd2x, swimmer_start, skip_ko,
                    enable_budding, enable_mitosis, mitosis_mode,
-                   enable_toxin, enable_shocks,
+                   enable_toxin, enable_shocks, enable_hydro,
                    load_in, save_out, ckpt_prefix,
                    ckpt_dir, resume_dir, ckpt_interval_sec,
                    alife_out, json_out, rec_frames, rec_stride,

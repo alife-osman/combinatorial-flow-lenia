@@ -49,6 +49,9 @@ struct CflMetalCfg {
     uint enable_pde_mitosis;
     uint T_mat;
     float u_bg_scale;
+    uint enable_hydro_shape;
+    float kappa_yaw;
+    float k_form;
 };
 
 struct CflMetalKernelSpec {
@@ -154,6 +157,10 @@ struct CflMetalOrgMeta {
     float m2_phi;
     int   age;
     int   bud_cooldown;
+    float last_swim_fwd;
+    float ell_yaw;
+    float form_ex;
+    float mu_hydro;
 };
 
 struct CflMetalConvItem {
@@ -1493,7 +1500,9 @@ kernel void k_frot_com_and_compute(
     constant CflMetalCfg &cfg [[buffer(0)]],
     device CflMetalOrgMeta *metas [[buffer(1)]],
     device const float *buf_M_loc [[buffer(2)]],
-    device float2 *buf_frot [[buffer(3)]],
+    device const float *buf_M_own [[buffer(3)]],
+    device const float *buf_M_sh [[buffer(4)]],
+    device float2 *buf_frot [[buffer(5)]],
     uint tid [[thread_index_in_threadgroup]],
     uint tg_size [[threads_per_threadgroup]],
     uint slot [[threadgroup_position_in_grid]])
@@ -1506,12 +1515,20 @@ kernel void k_frot_com_and_compute(
     if (!m.alive) return;
     const uint T = cfg.T, ttot = cfg.ttot;
     device const float *ML = buf_M_loc + slot * ttot;
+    device const float *MO = buf_M_own + slot * ttot;
+    device const float *MS = buf_M_sh  + slot * ttot;
     device float2 *frot = buf_frot + slot * ttot;
 
     float u_turn = m.has_expressed_prop ? m.nn_out1 : 0.0f;
     float hs_m2 = (cfg.hd_scale > 0.5f) ? cfg.hd_scale : 1.0f;
     float hs2_m2 = hs_m2 * hs_m2;
-    if (m.has_expressed_prop && fabs(u_turn) > 1e-5f && m.m_loc_tot > 1e-6f) {
+
+    float ell_yaw = 0.0f;
+    float form_ex = 0.0f;
+    float mu_hydro = 1.0f;
+    float u_yaw = 0.0f;
+    float cx = 0.0f, cy = 0.0f, lm = 0.0f;
+    if (m.has_expressed_prop && m.m_loc_tot > 1e-6f) {
         float2 ax = float2(0.0f), ay = float2(0.0f), am = float2(0.0f);
         for (uint idx = tid; idx < ttot; idx += tg_size) {
             float ml = ML[idx];
@@ -1532,13 +1549,88 @@ kernel void k_frot_com_and_compute(
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
-
-        float lm = s_lm[0].x + s_lm[0].y;
-        float cx = (s_lx[0].x + s_lx[0].y) / lm;
-        float cy = (s_ly[0].x + s_ly[0].y) / lm;
-
+        lm = s_lm[0].x + s_lm[0].y;
+        if (lm > 1e-9f) {
+            cx = (s_lx[0].x + s_lx[0].y) / lm;
+            cy = (s_ly[0].x + s_ly[0].y) / lm;
+            if (m.has_heading != 0u && cfg.enable_hydro_shape != 0u) {
+                float R_eff = (m.R > 1.0f ? m.R : 8.0f) * hs_m2;
+                float hx = m.heading_x, hy = m.heading_y;
+                float lx = -hy, ly = hx;
+                float sh_m = max(cfg.shell_drag_mult, 1.0f);
+                bool has_sh = (m.has_shell & 1u) != 0u;
+                float2 an1 = float2(0.0f), an2 = float2(0.0f), aden = float2(0.0f);
+                float2 axp = float2(0.0f), avp = float2(0.0f), avl  = float2(0.0f);
+                for (uint idx = tid; idx < ttot; idx += tg_size) {
+                    float mo = MO[idx];
+                    if (mo <= 0.0f) continue;
+                    float msh = has_sh ? MS[idx] : 0.0f;
+                    float wd = (mo - msh) + sh_m * msh;
+                    float dx = (float)(idx % T) - cx;
+                    float dy = (float)(idx / T) - cy;
+                    float rp = dx * hx + dy * hy;
+                    float yl = dx * lx + dy * ly;
+                    an1  = neumaier_add(an1, wd * yl);
+                    an2  = neumaier_add(an2, wd * yl * fabs(yl));
+                    aden = neumaier_add(aden, wd);
+                    axp  = neumaier_add(axp, wd * rp);
+                    avp  = neumaier_add(avp, wd * rp * rp);
+                    avl  = neumaier_add(avl, wd * yl * yl);
+                }
+                s_lx[tid] = an1; s_ly[tid] = an2; s_lm[tid] = aden;
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint s = tg_size >> 1; s > 0; s >>= 1) {
+                    if (tid < s) {
+                        s_lx[tid] = neumaier_combine(s_lx[tid], s_lx[tid + s]);
+                        s_ly[tid] = neumaier_combine(s_ly[tid], s_ly[tid + s]);
+                        s_lm[tid] = neumaier_combine(s_lm[tid], s_lm[tid + s]);
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                }
+                float num1_v = s_lx[0].x + s_lx[0].y;
+                float num2_v = s_ly[0].x + s_ly[0].y;
+                float den    = s_lm[0].x + s_lm[0].y;
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                s_lx[tid] = axp; s_ly[tid] = avp; s_lm[tid] = avl;
+                threadgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint s = tg_size >> 1; s > 0; s >>= 1) {
+                    if (tid < s) {
+                        s_lx[tid] = neumaier_combine(s_lx[tid], s_lx[tid + s]);
+                        s_ly[tid] = neumaier_combine(s_ly[tid], s_ly[tid + s]);
+                        s_lm[tid] = neumaier_combine(s_lm[tid], s_lm[tid + s]);
+                    }
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                }
+                float sum_xp = s_lx[0].x + s_lx[0].y;
+                float var_par = s_ly[0].x + s_ly[0].y;
+                float var_perp = s_lm[0].x + s_lm[0].y;
+                if (den > 1e-6f) {
+                    float ell1 = num1_v / (den * R_eff);
+                    float ell2 = num2_v / (den * R_eff * R_eff);
+                    ell_yaw = clamp(ell1 + 0.65f * ell2, -1.0f, 1.0f);
+                    float x_cp = clamp(sum_xp / (den * R_eff), -1.0f, 1.0f);
+                    float stab_mult = clamp(1.0f + 0.50f * x_cp, 0.55f, 1.45f);
+                    if (cfg.kappa_yaw > 0.0f) {
+                        u_yaw = clamp(cfg.kappa_yaw * stab_mult * m.last_swim_fwd * ell_yaw, -1.25f, 1.25f);
+                    }
+                    float fineness = clamp(sqrt((var_perp / den + 1.0f) / (var_par / den + 1.0f)), 0.30f, 3.0f);
+                    form_ex = max(0.0f, fineness - 0.60f);
+                    if (cfg.k_form > 0.0f && form_ex > 0.0f) {
+                        mu_hydro = 1.0f / (1.0f + cfg.k_form * form_ex);
+                    }
+                }
+            }
+        }
+    }
+    if (tid == 0) {
+        m.ell_yaw = ell_yaw;
+        m.form_ex = form_ex;
+        m.mu_hydro = mu_hydro;
+    }
+    float u_rot = u_turn + u_yaw;
+    if (m.has_expressed_prop && fabs(u_rot) > 1e-5f && lm > 1e-9f) {
         float prop_ratio = m.m_prop_tot / (m.m_loc_tot + 1e-6f);
-        float gain = cfg.kappa_turn * u_turn * prop_ratio * m.mu_pas;
+        float gain = cfg.kappa_turn * u_rot * prop_ratio * m.mu_pas;
         float max_frot = cfg.max_rot_disp / cfg.dt;
 
         float2 afx = float2(0.0f), afy = float2(0.0f);
@@ -1720,7 +1812,7 @@ kernel void k_flow_disp_core(
 
         float2 gu = sobel_u_at(U0, x, y, T, maskT);
         float2 gm = GM[idx];
-        float mob = mu_drag * m.mu_pas;
+        float mob = mu_drag * m.mu_pas * m.mu_hydro;
         float fx = mob * ((1.0f - alpha) * fscale * gu.x - alpha * rscale * gm.x + fwx);
         float fy = mob * ((1.0f - alpha) * fscale * gu.y - alpha * rscale * gm.y + fwy);
         if (m.has_rot) {
@@ -1774,7 +1866,8 @@ kernel void k_flow_disp_core(
         float vx_com = m.d_core_rel_x / dt;
         float vy_com = m.d_core_rel_y / dt;
         float v2_com = vx_com * vx_com + vy_com * vy_com;
-        float cd_drag = 1.0f + 0.5f * m.shell_frac;
+        m.last_swim_fwd = (m.has_heading != 0u) ? (vx_com * m.heading_x + vy_com * m.heading_y) : 0.0f;
+        float cd_drag = 1.0f + 0.5f * m.shell_frac + 0.45f * m.form_ex + 2.5f * m.ell_yaw * m.ell_yaw;
         float u_turn = m.has_expressed_prop ? m.nn_out1 : 0.0f;
         float rot_rate = m.has_rot ? (0.008f * u_turn * u_turn * (m.m_prop_tot / (m.m_loc_tot + 1e-6f))) : 0.0f;
         float work_frac = clamp((cfg.mu_move * cd_drag * v2_com + rot_rate) * dt, 0.0f, 0.25f);
@@ -1855,7 +1948,7 @@ kernel void k_flow_disp_other(
     float2 gm = GM[idx];
     float fscale = m.flow_scale * cfg.hd_scale;
     float rscale = cfg.disable_steric ? 0.0f : (m.rep_scale * cfg.rep_scale_mult * cfg.hd_scale);
-    float mob = mu_drag * m.mu_pas;
+    float mob = mu_drag * m.mu_pas * m.mu_hydro;
     float fx = mob * ((1.0f - alpha) * fscale * gu.x - alpha * rscale * gm.x + fwx);
     float fy = mob * ((1.0f - alpha) * fscale * gu.y - alpha * rscale * gm.y + fwy);
     if (m.has_rot) {
