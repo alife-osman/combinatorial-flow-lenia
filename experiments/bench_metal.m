@@ -48,6 +48,8 @@ static void setup_parity_worlds(CflWorld **out_cpu, CflWorld **out_gpu, int warm
     CflGenome g4 = cfl_founder_4organ_test();
     uint32_t grng = 13579u;
     cfl_add_organ(&g4, ORG_GANGLION, &grng);
+    cfl_add_organ(&g4, ORG_TOXIN, &grng);
+    cfl_add_organ(&g4, ORG_FIN, &grng);
     g4.brain.bias_out[0] = 0.20f;
     g4.brain.bias_out[1] = -0.30f;
 

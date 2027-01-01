@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <math.h>
 #include <time.h>
+#include <pthread.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -160,7 +161,7 @@ static void draw_text_fit(uint8_t *rgb, int W, int H, int x0, int y0, int max_w,
 // =========================================================================
 typedef struct {
     int N;
-    float *cCore, *cProp, *cShell, *cEye, *cGland, *cPred, *cGang, *cTox;
+    float *cCore, *cProp, *cShell, *cEye, *cGland, *cPred, *cGang, *cTox, *cFin;
     float *cM, *cLin;
 } FieldBuffers;
 
@@ -176,13 +177,14 @@ static void fb_init(FieldBuffers *fb, int N) {
     fb->cPred  = calloc(tot, sizeof(float));
     fb->cGang  = calloc(tot, sizeof(float));
     fb->cTox   = calloc(tot, sizeof(float));
+    fb->cFin   = calloc(tot, sizeof(float));
     fb->cM     = calloc(tot, sizeof(float));
     fb->cLin   = calloc(tot, sizeof(float));
 }
 
 static void fb_free(FieldBuffers *fb) {
     free(fb->cCore); free(fb->cProp); free(fb->cShell); free(fb->cEye);
-    free(fb->cGland); free(fb->cPred); free(fb->cGang); free(fb->cTox);
+    free(fb->cGland); free(fb->cPred); free(fb->cGang); free(fb->cTox); free(fb->cFin);
     free(fb->cM); free(fb->cLin);
 }
 
@@ -197,6 +199,7 @@ static void fb_scatter(FieldBuffers *fb, const CflWorld *w) {
     memset(fb->cPred,  0, tot * sizeof(float));
     memset(fb->cGang,  0, tot * sizeof(float));
     memset(fb->cTox,   0, tot * sizeof(float));
+    memset(fb->cFin,   0, tot * sizeof(float));
     memset(fb->cM,     0, tot * sizeof(float));
     memset(fb->cLin,   0, tot * sizeof(float));
 
@@ -212,7 +215,8 @@ static void fb_scatter(FieldBuffers *fb, const CflWorld *w) {
                          (tp == ORG_SHELL) ? fb->cShell :
                          (tp == ORG_EYESPOT) ? fb->cEye :
                          (tp == ORG_GANGLION) ? fb->cGang :
-                         (tp == ORG_TOXIN) ? fb->cTox : fb->cGland;
+                         (tp == ORG_TOXIN) ? fb->cTox :
+                         (tp == ORG_FIN) ? fb->cFin : fb->cGland;
             bool is_pred = (tp == ORG_GLAND && o->genome.organs[c].gland_rx == RX_PRED);
             const float *ac = o->A[c];
             int ox = o->ox, oy = o->oy;
@@ -256,7 +260,7 @@ static inline float sample_bicubic(const float *arr, int N, int maskN,
 }
 
 static inline void shade_organ_pixel(float core, float prop, float shell, float eye,
-                                     float gland, float pred, float gang, float tox,
+                                     float gland, float pred, float gang, float tox, float fin,
                                      float f0, float f1, float fdet, float reef,
                                      float plume, float bioZ, int show_env,
                                      uint8_t out_rgb[3]) {
@@ -290,7 +294,7 @@ static inline void shade_organ_pixel(float core, float prop, float shell, float 
         b += (0.14f - b) * pVis;
     }
 
-    float bodyM = core + prop + shell + eye + gland + gang + tox;
+    float bodyM = core + prop + shell + eye + gland + gang + tox + fin;
     if (bodyM > 0.004f) {
         float nonPredGl = gland - pred; if (nonPredGl < 0.0f) nonPredGl = 0.0f;
         float wC  = powf(fmaxf(0.0f, core      * 1.15f), 1.35f);
@@ -301,13 +305,14 @@ static inline void shade_organ_pixel(float core, float prop, float shell, float 
         float wE  = powf(fmaxf(0.0f, eye       * 2.30f), 1.35f);
         float wGn = powf(fmaxf(0.0f, gang      * 1.90f), 1.35f);
         float wTx = powf(fmaxf(0.0f, tox       * 1.90f), 1.35f);
-        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + 1e-5f;
+        float wFn = powf(fmaxf(0.0f, fin       * 1.85f), 1.35f);
+        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + wFn + 1e-5f;
 
-        float hr = (0.08f*wC + 0.17f*wP + 1.00f*wS + 0.55f*wG + 1.00f*wPr + 1.00f*wE + 0.96f*wGn + 0.64f*wTx) / wSum;
-        float hg = (0.85f*wC + 0.51f*wP + 0.72f*wS + 0.30f*wG + 0.14f*wPr + 1.00f*wE + 0.45f*wGn + 0.90f*wTx) / wSum;
-        float hb = (0.64f*wC + 1.00f*wP + 0.11f*wS + 1.00f*wG + 0.21f*wPr + 1.00f*wE + 0.71f*wGn + 0.21f*wTx) / wSum;
+        float hr = (0.08f*wC + 0.17f*wP + 1.00f*wS + 0.55f*wG + 1.00f*wPr + 1.00f*wE + 0.96f*wGn + 0.64f*wTx + 0.13f*wFn) / wSum;
+        float hg = (0.85f*wC + 0.51f*wP + 0.72f*wS + 0.30f*wG + 0.14f*wPr + 1.00f*wE + 0.45f*wGn + 0.90f*wTx + 0.83f*wFn) / wSum;
+        float hb = (0.64f*wC + 1.00f*wP + 0.11f*wS + 1.00f*wG + 0.21f*wPr + 1.00f*wE + 0.71f*wGn + 0.21f*wTx + 0.93f*wFn) / wSum;
 
-        float maxW = fmaxf(fmaxf(fmaxf(wC, wP), fmaxf(wS, wG)), fmaxf(fmaxf(wPr, wE), fmaxf(wGn, wTx)));
+        float maxW = fmaxf(fmaxf(fmaxf(wC, wP), fmaxf(wS, wG)), fmaxf(fmaxf(wPr, wE), fmaxf(fmaxf(wGn, wTx), wFn)));
         float seam = clamp01((wSum - maxW) / (maxW + 0.04f)) * smoothstepf(0.06f, 0.22f, bodyM);
         float lum  = powf(clamp01(bodyM * 1.10f), 0.72f);
         float mul  = (0.28f + 0.88f * lum) * (1.0f - 0.18f * seam);
@@ -326,6 +331,61 @@ static inline void shade_organ_pixel(float core, float prop, float shell, float 
     out_rgb[2] = f2u8(b);
 }
 
+typedef struct {
+    const CflWorld *w;
+    const FieldBuffers *fb;
+    uint8_t *dst_rgb;
+    const int *ix_all;
+    const float *wx_all;
+    float y_start, step_y;
+    int out_W, dst_x0, dst_y0, pane_W, pane_H;
+    int y_beg, y_end, show_env;
+} RenSliceTask;
+
+static void *render_slice_worker(void *arg) {
+    RenSliceTask *t = (RenSliceTask *)arg;
+    const CflWorld *w = t->w;
+    const FieldBuffers *fb = t->fb;
+    int N = w->p.N, maskN = N - 1;
+    float Nf = (float)N;
+    for (int py = t->y_beg; py < t->y_end; py++) {
+        float sy = t->y_start + ((float)(t->pane_H - 1 - py) + 0.5f) * t->step_y - 0.5f;
+        sy = fmodf(sy, Nf); if (sy < 0.0f) sy += Nf;
+        int y0 = (int)floorf(sy);
+        float ty = sy - (float)y0;
+        int iy[4] = {(y0 - 1) & maskN, y0 & maskN, (y0 + 1) & maskN, (y0 + 2) & maskN};
+        float wy[4];
+        catmull_weights(ty, wy);
+
+        uint8_t *row_out = t->dst_rgb + ((size_t)(t->dst_y0 + py) * (size_t)t->out_W + (size_t)t->dst_x0) * 3u;
+        for (int px = 0; px < t->pane_W; px++) {
+            const int *ix = &t->ix_all[px*4];
+            const float *wx = &t->wx_all[px*4];
+            float core  = clamp01(sample_bicubic(fb->cCore,  N, maskN, ix, iy, wx, wy) / 2.5f);
+            float prop  = clamp01(sample_bicubic(fb->cProp,  N, maskN, ix, iy, wx, wy) / 2.5f);
+            float shell = clamp01(sample_bicubic(fb->cShell, N, maskN, ix, iy, wx, wy) / 2.0f);
+            float eye   = clamp01(sample_bicubic(fb->cEye,   N, maskN, ix, iy, wx, wy) / 1.5f);
+            float gland = clamp01(sample_bicubic(fb->cGland, N, maskN, ix, iy, wx, wy) / 2.0f);
+            float pred  = clamp01(sample_bicubic(fb->cPred,  N, maskN, ix, iy, wx, wy) / 2.0f);
+            float gang  = clamp01(sample_bicubic(fb->cGang,  N, maskN, ix, iy, wx, wy) / 1.5f);
+            float tox   = clamp01(sample_bicubic(fb->cTox,   N, maskN, ix, iy, wx, wy) / 1.5f);
+            float fin   = clamp01(sample_bicubic(fb->cFin,   N, maskN, ix, iy, wx, wy) / 1.5f);
+            float f0    = clamp01(sample_bicubic(w->F0,      N, maskN, ix, iy, wx, wy));
+            float f1    = clamp01(sample_bicubic(w->F1,      N, maskN, ix, iy, wx, wy));
+            float fdet  = clamp01(sample_bicubic(w->Fdet,    N, maskN, ix, iy, wx, wy));
+            float reef  = clamp01(sample_bicubic(w->B,       N, maskN, ix, iy, wx, wy));
+            float plume = clamp01(sample_bicubic(w->T,       N, maskN, ix, iy, wx, wy) * 2.0f);
+            float sh_w  = sample_bicubic(w->w_shallows, N, maskN, ix, iy, wx, wy);
+            float tr_w  = sample_bicubic(w->w_trench,   N, maskN, ix, iy, wx, wy);
+            float bioZ  = clamp01(0.5f + 0.5f * (sh_w - tr_w));
+
+            shade_organ_pixel(core, prop, shell, eye, gland, pred, gang, tox, fin,
+                              f0, f1, fdet, reef, plume, bioZ, t->show_env, row_out + px * 3);
+        }
+    }
+    return NULL;
+}
+
 // Render a continuous toroidal sub-window [cx - view_N/2, cx + view_N/2) into a WxH sub-rect of an out_W x out_H RGB24 frame.
 static void render_window_bicubic(const CflWorld *w, const FieldBuffers *fb,
                                   float cx, float cy, float view_N,
@@ -339,7 +399,6 @@ static void render_window_bicubic(const CflWorld *w, const FieldBuffers *fb,
     float step_x = view_N / (float)pane_W;
     float step_y = view_N / (float)pane_H;
 
-    // Precompute X bicubic taps for speed
     int *ix_all = malloc((size_t)pane_W * 4u * sizeof(int));
     float *wx_all = malloc((size_t)pane_W * 4u * sizeof(float));
     for (int px = 0; px < pane_W; px++) {
@@ -354,41 +413,19 @@ static void render_window_bicubic(const CflWorld *w, const FieldBuffers *fb,
         catmull_weights(tx, &wx_all[px*4]);
     }
 
-    for (int py = 0; py < pane_H; py++) {
-        // Flip Y so canvas orientation matches web/cfl.html (y=0 at bottom)
-        float sy = y_start + ((float)(pane_H - 1 - py) + 0.5f) * step_y - 0.5f;
-        sy = fmodf(sy, Nf); if (sy < 0.0f) sy += Nf;
-        int y0 = (int)floorf(sy);
-        float ty = sy - (float)y0;
-        int iy[4] = {(y0 - 1) & maskN, y0 & maskN, (y0 + 1) & maskN, (y0 + 2) & maskN};
-        float wy[4];
-        catmull_weights(ty, wy);
-
-        uint8_t *row_out = dst_rgb + ((size_t)(dst_y0 + py) * (size_t)out_W + (size_t)dst_x0) * 3u;
-        for (int px = 0; px < pane_W; px++) {
-            const int *ix = &ix_all[px*4];
-            const float *wx = &wx_all[px*4];
-            float core  = clamp01(sample_bicubic(fb->cCore,  N, maskN, ix, iy, wx, wy) / 2.5f);
-            float prop  = clamp01(sample_bicubic(fb->cProp,  N, maskN, ix, iy, wx, wy) / 2.5f);
-            float shell = clamp01(sample_bicubic(fb->cShell, N, maskN, ix, iy, wx, wy) / 2.0f);
-            float eye   = clamp01(sample_bicubic(fb->cEye,   N, maskN, ix, iy, wx, wy) / 1.5f);
-            float gland = clamp01(sample_bicubic(fb->cGland, N, maskN, ix, iy, wx, wy) / 2.0f);
-            float pred  = clamp01(sample_bicubic(fb->cPred,  N, maskN, ix, iy, wx, wy) / 2.0f);
-            float gang  = clamp01(sample_bicubic(fb->cGang,  N, maskN, ix, iy, wx, wy) / 1.5f);
-            float tox   = clamp01(sample_bicubic(fb->cTox,   N, maskN, ix, iy, wx, wy) / 1.5f);
-            float f0    = clamp01(sample_bicubic(w->F0,      N, maskN, ix, iy, wx, wy));
-            float f1    = clamp01(sample_bicubic(w->F1,      N, maskN, ix, iy, wx, wy));
-            float fdet  = clamp01(sample_bicubic(w->Fdet,    N, maskN, ix, iy, wx, wy));
-            float reef  = clamp01(sample_bicubic(w->B,       N, maskN, ix, iy, wx, wy));
-            float plume = clamp01(sample_bicubic(w->T,       N, maskN, ix, iy, wx, wy) * 2.0f);
-            float sh_w  = sample_bicubic(w->w_shallows, N, maskN, ix, iy, wx, wy);
-            float tr_w  = sample_bicubic(w->w_trench,   N, maskN, ix, iy, wx, wy);
-            float bioZ  = clamp01(0.5f + 0.5f * (sh_w - tr_w));
-
-            shade_organ_pixel(core, prop, shell, eye, gland, pred, gang, tox,
-                              f0, f1, fdet, reef, plume, bioZ, show_env, row_out + px * 3);
-        }
+    int nt = (pane_H >= 256) ? 4 : 1;
+    pthread_t th[4];
+    RenSliceTask tasks[4];
+    for (int k = 0; k < nt; k++) {
+        tasks[k] = (RenSliceTask){
+            w, fb, dst_rgb, ix_all, wx_all, y_start, step_y,
+            out_W, dst_x0, dst_y0, pane_W, pane_H,
+            (k * pane_H) / nt, ((k + 1) * pane_H) / nt, show_env
+        };
+        if (k > 0) pthread_create(&th[k], NULL, render_slice_worker, &tasks[k]);
     }
+    render_slice_worker(&tasks[0]);
+    for (int k = 1; k < nt; k++) pthread_join(th[k], NULL);
 
     free(ix_all);
     free(wx_all);
@@ -463,7 +500,7 @@ static const CflOrg *update_tracked_cam(const CflWorld *w, TrackedCam *tc, float
 
 static void describe_org_badge(const CflOrg *o, const char *role, char *buf, size_t cap) {
     if (!o) { snprintf(buf, cap, "%s | (NONE)", role); return; }
-    bool hp=false, hs=false, he=false, hgn=false, htx=false, hpr=false, hrf=false, hgl=false;
+    bool hp=false, hs=false, he=false, hgn=false, htx=false, hfn=false, hpr=false, hrf=false, hgl=false;
     for (int c = 1; c < o->genome.n_ch; c++) {
         if (!o->organ_expressed[c]) continue;
         CflOrganType tp = o->genome.organs[c].type;
@@ -472,6 +509,7 @@ static void describe_org_badge(const CflOrg *o, const char *role, char *buf, siz
         else if (tp == ORG_EYESPOT) he = true;
         else if (tp == ORG_GANGLION) hgn = true;
         else if (tp == ORG_TOXIN) htx = true;
+        else if (tp == ORG_FIN) hfn = true;
         else if (tp == ORG_GLAND) {
             hgl = true;
             if (o->genome.organs[c].gland_rx == RX_PRED) hpr = true;
@@ -484,6 +522,7 @@ static void describe_org_badge(const CflOrg *o, const char *role, char *buf, siz
     if (he)  strncat(tags, "+EY", sizeof(tags) - strlen(tags) - 1);
     if (hgn) strncat(tags, "+GN", sizeof(tags) - strlen(tags) - 1);
     if (htx) strncat(tags, "+TX", sizeof(tags) - strlen(tags) - 1);
+    if (hfn) strncat(tags, "+FN", sizeof(tags) - strlen(tags) - 1);
     if (hpr) strncat(tags, "+PR", sizeof(tags) - strlen(tags) - 1);
     else if (hrf) strncat(tags, "+RF", sizeof(tags) - strlen(tags) - 1);
     else if (hgl) strncat(tags, "+GL", sizeof(tags) - strlen(tags) - 1);
@@ -560,22 +599,24 @@ static void auto_pick_quad(const CflWorld *w, TrackedCam cams[4], const int expl
 // Portable Genome Pack (for 1x vs 2x HD Physics Comparison!)
 // =========================================================================
 typedef struct {
-    char     magic[8]; // "CFLGP01\0"
+    char     magic[8]; // "CFLGP02\0"
     int32_t  n_orgs;
-    int32_t  ids[16];
-    float    masses[16];
-    float    angles[16];
-    CflGenome genomes[16];
+    int32_t  ids[32];
+    float    masses[32];
+    float    angles[32];
+    CflGenome genomes[32];
 } GenomePack;
 
-static int export_genome_pack(const CflWorld *w, const char *path, const int explicit_ids[4]) {
+static int export_genome_pack(const CflWorld *w, const char *path, const int explicit_ids[4], int count) {
+    if (count < 4) count = 4;
+    if (count > 32) count = 32;
     GenomePack gp;
     memset(&gp, 0, sizeof(gp));
-    memcpy(gp.magic, "CFLGP01", 8);
+    memcpy(gp.magic, "CFLGP02", 8);
     TrackedCam cams[4];
     auto_pick_quad(w, cams, explicit_ids);
     int n = 0;
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < 4 && n < count; k++) {
         const CflOrg *o = find_org_by_id(w, cams[k].org_id);
         if (!o) continue;
         gp.ids[n] = o->id;
@@ -583,6 +624,22 @@ static int export_genome_pack(const CflWorld *w, const char *path, const int exp
         gp.angles[n] = atan2f(o->heading_y, o->heading_x);
         gp.genomes[n] = o->genome;
         n++;
+    }
+    if (count > n) {
+        int alive_idx[CFL_MAX_ORGS], na = 0;
+        for (int i = 0; i < w->max_orgs; i++) if (w->orgs[i].alive) alive_idx[na++] = i;
+        int need = count - n;
+        for (int k = 0; k < need && na > 0 && n < count; k++) {
+            const CflOrg *o = &w->orgs[alive_idx[(k * na) / need]];
+            bool dup = false;
+            for (int j = 0; j < n; j++) if (gp.ids[j] == o->id) dup = true;
+            if (dup) continue;
+            gp.ids[n] = o->id;
+            gp.masses[n] = (float)cfl_org_mass(o);
+            gp.angles[n] = atan2f(o->heading_y, o->heading_x);
+            gp.genomes[n] = o->genome;
+            n++;
+        }
     }
     gp.n_orgs = n;
     FILE *fp = fopen(path, "wb");
@@ -596,7 +653,7 @@ static int export_genome_pack(const CflWorld *w, const char *path, const int exp
 static bool import_genome_pack(const char *path, GenomePack *gp) {
     FILE *fp = fopen(path, "rb");
     if (!fp) return false;
-    bool ok = (fread(gp, sizeof(*gp), 1, fp) == 1 && memcmp(gp->magic, "CFLGP01", 7) == 0);
+    bool ok = (fread(gp, sizeof(*gp), 1, fp) == 1 && memcmp(gp->magic, "CFLGP02", 7) == 0);
     fclose(fp);
     return ok;
 }
@@ -667,6 +724,7 @@ int main(int argc, char **argv) {
     bool use_metal = true;
     bool hd2x = false;
     bool show_env = true;
+    int export_count = 4;
     int explicit_ids[4] = {0, 0, 0, 0};
 
     for (int i = 1; i < argc; i++) {
@@ -686,6 +744,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--cpu")) use_metal = false;
         else if (!strcmp(argv[i], "--metal")) use_metal = true;
         else if (!strcmp(argv[i], "--hd2x")) hd2x = true;
+        else if (!strcmp(argv[i], "--export-count") && i + 1 < argc) export_count = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--no-env")) show_env = false;
         else if (!strcmp(argv[i], "--ids") && i + 1 < argc) {
             sscanf(argv[++i], "%d,%d,%d,%d", &explicit_ids[0], &explicit_ids[1], &explicit_ids[2], &explicit_ids[3]);
@@ -695,7 +754,7 @@ int main(int argc, char **argv) {
     if (export_gp && load_in) {
         CflWorld *w = cfl_load(load_in);
         if (!w) { fprintf(stderr, "Failed to load %s\n", load_in); return 1; }
-        int n = export_genome_pack(w, export_gp, explicit_ids);
+        int n = export_genome_pack(w, export_gp, explicit_ids, export_count);
         cfl_destroy(w);
         return n > 0 ? 0 : 1;
     }
@@ -718,13 +777,28 @@ int main(int argc, char **argv) {
         p.enable_pde_mitosis = true;
         w = cfl_create(&p);
         float hs = hd2x ? 2.0f : 1.0f;
-        float pos[4][2] = {{64.0f, 64.0f}, {192.0f, 64.0f}, {64.0f, 192.0f}, {192.0f, 192.0f}};
-        for (int k = 0; k < gp.n_orgs && k < 4; k++) {
-            float m = fmaxf(gp.masses[k], 55.0f) * hs * hs;
-            int sl = cfl_seed_adult(w, &gp.genomes[k], pos[k][0] * hs, pos[k][1] * hs, gp.angles[k], m);
-            if (sl >= 0) tracked_gp_ids[k] = w->orgs[sl].id;
-            // Seed a companion of the same species nearby for natural social/interaction behavior
-            cfl_seed_adult(w, &gp.genomes[k], (pos[k][0] + 28.0f) * hs, (pos[k][1] + 18.0f) * hs, gp.angles[k] + 1.1f, m * 0.9f);
+        if (gp.n_orgs <= 4) {
+            float pos[4][2] = {{64.0f, 64.0f}, {192.0f, 64.0f}, {64.0f, 192.0f}, {192.0f, 192.0f}};
+            for (int k = 0; k < gp.n_orgs && k < 4; k++) {
+                float m = fmaxf(gp.masses[k], 55.0f) * hs * hs;
+                int sl = cfl_seed_adult(w, &gp.genomes[k], pos[k][0] * hs, pos[k][1] * hs, gp.angles[k], m);
+                if (sl >= 0) tracked_gp_ids[k] = w->orgs[sl].id;
+                cfl_seed_adult(w, &gp.genomes[k], (pos[k][0] + 28.0f) * hs, (pos[k][1] + 18.0f) * hs, gp.angles[k] + 1.1f, m * 0.9f);
+            }
+        } else {
+            uint32_t srng = 77701u ^ 0x517CC1B7u;
+            for (int k = 0; k < gp.n_orgs; k++) {
+                int wm = (k * w->n_wisps) / gp.n_orgs;
+                float r_seed = w->wisp_cradle[wm] ? (14.0f * hs) : w->p.wisp_orbit_r;
+                float ring_ang = w->wisp_psi[wm] + 0.25f * ((k & 1) ? 1.0f : -1.0f);
+                float wx = w->wisp_x0[wm] + r_seed * cosf(ring_ang);
+                float wy = w->wisp_y0[wm] + r_seed * sinf(ring_ang);
+                srng = srng * 1664525u + 1013904223u;
+                float ang = ((float)(srng >> 16) / 65536.0f) * 6.2831853f;
+                float m = fmaxf(gp.masses[k], 55.0f) * hs * hs;
+                int sl = cfl_seed_adult(w, &gp.genomes[k], wx, wy, ang, m);
+                if (k < 4 && sl >= 0) tracked_gp_ids[k] = w->orgs[sl].id;
+            }
         }
         cfl_reset_ledger(w);
         // Warm-up 60 biological steps so PDE rings settle into exact steady morphology!

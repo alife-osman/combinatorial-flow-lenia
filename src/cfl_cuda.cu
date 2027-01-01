@@ -169,6 +169,8 @@ struct CflCudaCfg {
     uint32_t enable_hydro_shape;
     float kappa_yaw;
     float k_form;
+    uint32_t enable_fin;
+    float mu_fin;
 };
 
 struct CflCudaKernelSpec {
@@ -236,6 +238,7 @@ struct CflCudaOrgMeta {
     float m_shell_tot;
     float m_pred_gl_tot;
     float mu_pas;
+    float fin_eff;
     float phi_bulk;
     float shell_frac;
     float prop_throttle;
@@ -774,6 +777,7 @@ __global__ void k_stepA_dust_and_mass(
     __shared__ float2 s_prd[256];
     __shared__ float2 s_rf[256];
     __shared__ float2 s_gng[256];
+    __shared__ float2 s_fin[256];
     __shared__ float2 s_dS[256];
     __shared__ float2 s_cor[256];
     __shared__ uint32_t s_minx[256], s_maxx[256], s_miny[256], s_maxy[256];
@@ -794,6 +798,7 @@ __global__ void k_stepA_dust_and_mass(
     float2 acc_prd = make_float2(0.0f, 0.0f);
     float2 acc_rf  = make_float2(0.0f, 0.0f);
     float2 acc_gng = make_float2(0.0f, 0.0f);
+    float2 acc_fin = make_float2(0.0f, 0.0f);
     float2 acc_dS  = make_float2(0.0f, 0.0f);
     float2 acc_cor = make_float2(0.0f, 0.0f);
     uint32_t lminx = T, lmaxx = 0u, lminy = T, lmaxy = 0u;
@@ -801,11 +806,15 @@ __global__ void k_stepA_dust_and_mass(
     bool any_sh_ch = false;
     bool any_rf_ch = false;
     bool any_soft_ch = false;
+    bool any_fin_ch = false;
+    bool any_sens_ch = false;
     for (uint32_t c = 1u; c < n_ch; c++) {
         if (!m.organ_expressed[c]) continue;
         if (m.organ_type[c] == ORG_SHELL) any_sh_ch = true;
-        else if (m.organ_type[c] == ORG_GANGLION || m.organ_type[c] == ORG_TOXIN) any_soft_ch = true;
-        else if (m.organ_type[c] == ORG_GLAND && m.gland_rx[c] == RX_REEF) any_rf_ch = true;
+        if (m.organ_type[c] == ORG_GANGLION || m.organ_type[c] == ORG_TOXIN || m.organ_type[c] == ORG_FIN) any_soft_ch = true;
+        if (m.organ_type[c] == ORG_GLAND && m.gland_rx[c] == RX_REEF) any_rf_ch = true;
+        if (m.organ_type[c] == ORG_FIN) any_fin_ch = true;
+        if (m.organ_type[c] == ORG_EYESPOT || m.organ_type[c] == ORG_GANGLION) any_sens_ch = true;
     }
 
     for (uint32_t idx = tid; idx < ttot; idx += tg_size) {
@@ -834,6 +843,7 @@ __global__ void k_stepA_dust_and_mass(
                 if (tp == ORG_SHELL) { msh += a; acc_shl = neumaier_add(acc_shl, a); }
                 else if (tp == ORG_GANGLION) { msoft_disc += 0.85f * a; acc_gng = neumaier_add(acc_gng, a); }
                 else if (tp == ORG_TOXIN) { msoft_disc += 0.65f * a; }
+                else if (tp == ORG_FIN) { msoft_disc += 0.65f * a; acc_fin = neumaier_add(acc_fin, a); }
                 else if (tp == ORG_GLAND && m.gland_rx[c] == RX_PRED) acc_prd = neumaier_add(acc_prd, a);
                 else if (tp == ORG_GLAND && m.gland_rx[c] == RX_REEF) acc_rf  = neumaier_add(acc_rf, a);
             }
@@ -859,7 +869,7 @@ __global__ void k_stepA_dust_and_mass(
 
     s_loc[tid] = acc_loc; s_pas[tid] = acc_pas; s_prp[tid] = acc_prp;
     s_shl[tid] = acc_shl; s_prd[tid] = acc_prd; s_rf[tid]  = acc_rf;
-    s_gng[tid] = acc_gng; s_dS[tid]  = acc_dS;  s_cor[tid] = acc_cor;
+    s_gng[tid] = acc_gng; s_fin[tid] = acc_fin; s_dS[tid]  = acc_dS;  s_cor[tid] = acc_cor;
     s_minx[tid] = lminx; s_maxx[tid] = lmaxx;
     s_miny[tid] = lminy; s_maxy[tid] = lmaxy;
     __syncthreads();
@@ -873,6 +883,7 @@ __global__ void k_stepA_dust_and_mass(
             s_prd[tid] = neumaier_combine(s_prd[tid], s_prd[tid + s]);
             s_rf[tid]  = neumaier_combine(s_rf[tid],  s_rf[tid + s]);
             s_gng[tid] = neumaier_combine(s_gng[tid], s_gng[tid + s]);
+            s_fin[tid] = neumaier_combine(s_fin[tid], s_fin[tid + s]);
             s_dS[tid]  = neumaier_combine(s_dS[tid],  s_dS[tid + s]);
             s_cor[tid] = neumaier_combine(s_cor[tid], s_cor[tid + s]);
             s_minx[tid] = min(s_minx[tid], s_minx[tid + s]);
@@ -884,7 +895,8 @@ __global__ void k_stepA_dust_and_mass(
     }
 
     if (tid == 0) {
-        m.has_shell = (any_sh_ch ? 1u : 0u) | (any_rf_ch ? 2u : 0u) | (any_soft_ch ? 4u : 0u);
+        m.has_shell = (any_sh_ch ? 1u : 0u) | (any_rf_ch ? 2u : 0u) | (any_soft_ch ? 4u : 0u)
+                    | (any_fin_ch ? 8u : 0u) | (any_sens_ch ? 16u : 0u);
         m.min_x = s_minx[0]; m.max_x = s_maxx[0];
         m.min_y = s_miny[0]; m.max_y = s_maxy[0];
         float m_loc_tot     = s_loc[0].x + s_loc[0].y;
@@ -894,6 +906,7 @@ __global__ void k_stepA_dust_and_mass(
         float m_pred_gl_tot = s_prd[0].x + s_prd[0].y;
         float m_reef_gl_tot = s_rf[0].x  + s_rf[0].y;
         float m_gang_tot    = s_gng[0].x + s_gng[0].y;
+        float m_fin_tot     = s_fin[0].x + s_fin[0].y;
         float m_core_tot    = s_cor[0].x + s_cor[0].y;
         float dS_val        = s_dS[0].x  + s_dS[0].y;
 
@@ -907,11 +920,14 @@ __global__ void k_stepA_dust_and_mass(
 
         float u_bite_drag = c_clampf(0.50f + 0.50f * m.nn_out2, 0.0f, 1.0f);
         float sh_mult = fmaxf(cfg.shell_drag_mult, 1.0f);
-        float m_pas_drag = (m_pas_tot - m_shell_tot) + sh_mult * m_shell_tot;
+        float fin_drag_w = (cfg.enable_fin != 0u) ? 0.35f : 1.0f;
+        float m_pas_drag = (m_pas_tot - m_shell_tot - m_fin_tot) + sh_mult * m_shell_tot + fin_drag_w * m_fin_tot;
         float u_jaw_ex = fmaxf(0.0f, u_bite_drag - 0.50f);
         float m_tot = m_loc_tot + m_pas_tot;
         float jaw_drag = (0.06f * u_bite_drag + 0.35f * u_jaw_ex) * (m_pred_gl_tot / (m_tot + 1e-6f));
         m.mu_pas = 1.0f / (1.0f + cfg.c_pas * (m_pas_drag / (m_loc_tot + 1e-6f)) + jaw_drag);
+        float fin_frac = (m_tot > 1e-6f) ? (m_fin_tot / m_tot) : 0.0f;
+        m.fin_eff = (cfg.enable_fin != 0u && fin_frac > 1e-6f) ? (fin_frac / (fin_frac + 0.20f)) : 0.0f;
         m.shell_frac = (m_tot > 1e-6f) ? (m_shell_tot / m_tot) : 0.0f;
         float reef_gl_frac = (m_tot > 1e-6f) ? (m_reef_gl_tot / m_tot) : 0.0f;
         m.phi_bulk = c_clampf(1.15f - 1.6f * (m.shell_frac + 2.5f * reef_gl_frac), 0.20f, 1.15f);
@@ -1741,6 +1757,7 @@ __global__ void k_frot_com_and_compute(
     const float * __restrict__ buf_M_loc,
     const float * __restrict__ buf_M_own,
     const float * __restrict__ buf_M_sh,
+    const float * __restrict__ buf_A,
     float2 * __restrict__ buf_frot)
 {
     __shared__ float2 s_lx[256];
@@ -1757,6 +1774,8 @@ __global__ void k_frot_com_and_compute(
     const float hs_m2 = (cfg.hd_scale > 0.5f) ? cfg.hd_scale : 1.0f;
     const float hs2_m2 = hs_m2 * hs_m2;
     const float u_turn = m.has_expressed_prop ? m.nn_out1 : 0.0f;
+    const float fin_eff = m.fin_eff;
+    float mu_pas_eff = m.mu_pas;
     const uint32_t T = cfg.T, ttot = cfg.ttot;
     const float *ML = buf_M_loc + (size_t)slot * ttot;
     const float *MO = buf_M_own + (size_t)slot * ttot;
@@ -1799,25 +1818,45 @@ __global__ void k_frot_com_and_compute(
                 float lx = -hy, ly = hx;
                 float sh_m = fmaxf(cfg.shell_drag_mult, 1.0f);
                 bool has_sh = (m.has_shell & 1u) != 0u;
-                float2 an1 = make_float2(0.0f, 0.0f), an2 = make_float2(0.0f, 0.0f), aden = make_float2(0.0f, 0.0f);
-                float2 axp = make_float2(0.0f, 0.0f), avp = make_float2(0.0f, 0.0f), avl  = make_float2(0.0f, 0.0f);
+                bool has_fin = (cfg.enable_fin != 0u) && ((m.has_shell & 8u) != 0u);
+                bool has_sens = (m.has_shell & 16u) != 0u;
+                uint32_t n_ch = m.n_ch;
+                float2 an1 = make_float2(0.0f, 0.0f), an2 = make_float2(0.0f, 0.0f), adl = make_float2(0.0f, 0.0f);
+                float2 axp = make_float2(0.0f, 0.0f), avp = make_float2(0.0f, 0.0f), adp = make_float2(0.0f, 0.0f);
+                float2 avl = make_float2(0.0f, 0.0f), adr = make_float2(0.0f, 0.0f);
                 for (uint32_t idx = tid; idx < ttot; idx += tg_size) {
                     float mo = MO[idx];
                     if (mo <= 0.0f) continue;
                     float msh = has_sh ? MS[idx] : 0.0f;
-                    float wd = (mo - msh) + sh_m * msh;
+                    float mfin = 0.0f, msens = 0.0f;
+                    if (has_fin || has_sens) {
+                        for (uint32_t c = 1u; c < n_ch; c++) {
+                            if (!m.organ_expressed[c]) continue;
+                            uint32_t tp = m.organ_type[c];
+                            if (tp == ORG_FIN && has_fin) mfin += buf_A[(size_t)(slot * CFL_MAX_CH + c) * ttot + idx];
+                            else if (tp == ORG_EYESPOT || tp == ORG_GANGLION) msens += buf_A[(size_t)(slot * CFL_MAX_CH + c) * ttot + idx];
+                        }
+                    }
+                    float m_hull = mo - msens;
+                    if (m_hull <= 1e-7f) continue;
+                    float m_base = fmaxf(0.0f, m_hull - msh - mfin);
+                    float wd_lat  = m_base + sh_m * msh + 2.20f * mfin;
+                    float wd_par  = m_base + sh_m * msh + 1.00f * mfin;
+                    float wd_perp = m_base + sh_m * msh + 0.35f * mfin;
                     float dx = (float)(idx % T) - cx;
                     float dy = (float)(idx / T) - cy;
                     float rp = dx * hx + dy * hy;
                     float yl = dx * lx + dy * ly;
-                    an1  = neumaier_add(an1, wd * yl);
-                    an2  = neumaier_add(an2, wd * yl * fabsf(yl));
-                    aden = neumaier_add(aden, wd);
-                    axp  = neumaier_add(axp, wd * rp);
-                    avp  = neumaier_add(avp, wd * rp * rp);
-                    avl  = neumaier_add(avl, wd * yl * yl);
+                    an1 = neumaier_add(an1, wd_lat  * yl);
+                    an2 = neumaier_add(an2, wd_lat  * yl * fabsf(yl));
+                    adl = neumaier_add(adl, wd_lat);
+                    axp = neumaier_add(axp, wd_lat  * rp);
+                    avp = neumaier_add(avp, wd_par  * rp * rp);
+                    adp = neumaier_add(adp, wd_par);
+                    avl = neumaier_add(avl, wd_perp * yl * yl);
+                    adr = neumaier_add(adr, wd_perp);
                 }
-                s_lx[tid] = an1; s_ly[tid] = an2; s_lm[tid] = aden;
+                s_lx[tid] = an1; s_ly[tid] = an2; s_lm[tid] = adl;
                 __syncthreads();
                 for (uint32_t s = tg_size >> 1; s > 0; s >>= 1) {
                     if (tid < s) {
@@ -1827,11 +1866,11 @@ __global__ void k_frot_com_and_compute(
                     }
                     __syncthreads();
                 }
-                float num1_v = s_lx[0].x + s_lx[0].y;
-                float num2_v = s_ly[0].x + s_ly[0].y;
-                float den    = s_lm[0].x + s_lm[0].y;
+                float num1_v  = s_lx[0].x + s_lx[0].y;
+                float num2_v  = s_ly[0].x + s_ly[0].y;
+                float den_lat = s_lm[0].x + s_lm[0].y;
                 __syncthreads();
-                s_lx[tid] = axp; s_ly[tid] = avp; s_lm[tid] = avl;
+                s_lx[tid] = axp; s_ly[tid] = avp; s_lm[tid] = adp;
                 __syncthreads();
                 for (uint32_t s = tg_size >> 1; s > 0; s >>= 1) {
                     if (tid < s) {
@@ -1841,22 +1880,38 @@ __global__ void k_frot_com_and_compute(
                     }
                     __syncthreads();
                 }
-                float sum_xp   = s_lx[0].x + s_lx[0].y;
-                float var_par  = s_ly[0].x + s_ly[0].y;
-                float var_perp = s_lm[0].x + s_lm[0].y;
-                if (den > 1e-6f) {
-                    float ell1 = num1_v / (den * R_eff);
-                    float ell2 = num2_v / (den * R_eff * R_eff);
+                float sum_xp  = s_lx[0].x + s_lx[0].y;
+                float var_par = s_ly[0].x + s_ly[0].y;
+                float den_par = s_lm[0].x + s_lm[0].y;
+                __syncthreads();
+                s_lx[tid] = avl; s_ly[tid] = adr;
+                __syncthreads();
+                for (uint32_t s = tg_size >> 1; s > 0; s >>= 1) {
+                    if (tid < s) {
+                        s_lx[tid] = neumaier_combine(s_lx[tid], s_lx[tid + s]);
+                        s_ly[tid] = neumaier_combine(s_ly[tid], s_ly[tid + s]);
+                    }
+                    __syncthreads();
+                }
+                float var_perp = s_lx[0].x + s_lx[0].y;
+                float den_perp = s_ly[0].x + s_ly[0].y;
+                if (den_lat > 1e-6f && den_par > 1e-6f && den_perp > 1e-6f) {
+                    float ell1 = num1_v / (den_lat * R_eff);
+                    float ell2 = num2_v / (den_lat * R_eff * R_eff);
                     ell_yaw = c_clampf(ell1 + 0.65f * ell2, -1.0f, 1.0f);
-                    float x_cp = c_clampf(sum_xp / (den * R_eff), -1.0f, 1.0f);
+                    float x_cp = c_clampf(sum_xp / (den_lat * R_eff), -1.0f, 1.0f);
                     float stab_mult = c_clampf(1.0f + 0.50f * x_cp, 0.55f, 1.45f);
                     if (cfg.kappa_yaw > 0.0f) {
                         u_yaw = c_clampf(cfg.kappa_yaw * stab_mult * m.last_swim_fwd * ell_yaw, -1.25f, 1.25f);
                     }
-                    float fineness = c_clampf(sqrtf((var_perp / den + 1.0f) / (var_par / den + 1.0f)), 0.30f, 3.0f);
+                    float fineness = c_clampf(sqrtf((var_perp / den_perp + 1.0f) / (var_par / den_par + 1.0f)), 0.30f, 3.0f);
                     form_ex = fmaxf(0.0f, fineness - 0.60f);
                     if (cfg.k_form > 0.0f && form_ex > 0.0f) {
                         mu_hydro = 1.0f / (1.0f + cfg.k_form * form_ex);
+                    }
+                    if (fin_eff > 1e-6f) {
+                        float sym_f = fmaxf(0.0f, 1.0f - fabsf(ell_yaw));
+                        mu_pas_eff = fminf(1.0f, mu_pas_eff * (1.0f + 0.25f * fin_eff * sym_f));
                     }
                 }
             }
@@ -1866,8 +1921,9 @@ __global__ void k_frot_com_and_compute(
         m.ell_yaw = ell_yaw;
         m.form_ex = form_ex;
         m.mu_hydro = mu_hydro;
+        m.mu_pas = mu_pas_eff;
     }
-    const float u_rot = u_turn + u_yaw;
+    const float u_rot = u_turn * (1.0f + 0.65f * fin_eff) + u_yaw;
     const bool do_rot = (m.has_expressed_prop && fabsf(u_rot) > 1e-5f && lm > 1e-9f);
     const bool do_ext = (!do_rot && m.has_m2_phi && m.m_loc_tot > 185.0f * hs2_m2);
 
@@ -1878,7 +1934,7 @@ __global__ void k_frot_com_and_compute(
 
     if (do_rot) {
         float prop_ratio = m.m_prop_tot / (m.m_loc_tot + 1e-6f);
-        float gain = cfg.kappa_turn * u_rot * prop_ratio * m.mu_pas;
+        float gain = cfg.kappa_turn * u_rot * prop_ratio * mu_pas_eff;
         float max_frot = cfg.max_rot_disp / cfg.dt;
 
         float2 afx = make_float2(0.0f, 0.0f), afy = make_float2(0.0f, 0.0f);
@@ -3657,7 +3713,7 @@ __global__ void k_meta_upkeep_and_reef(
 
     const float dt = cfg.dt;
     const float mu_tab[CFL_N_ORG_TYPES] = {
-        cfg.mu_core, cfg.mu_prop, cfg.mu_shell, cfg.mu_eye, cfg.mu_gland, cfg.mu_ganglion, cfg.mu_toxin
+        cfg.mu_core, cfg.mu_prop, cfg.mu_shell, cfg.mu_eye, cfg.mu_gland, cfg.mu_ganglion, cfg.mu_toxin, cfg.mu_fin
     };
     const float hs_rf = (cfg.hd_scale > 0.5f) ? cfg.hd_scale : 1.0f;
     const float photic = cfg.enable_biomes ? c_clampf((w_shallows[wi] - 0.35f) / 0.45f, 0.0f, 1.0f) : 1.0f;
@@ -3736,7 +3792,7 @@ __global__ void k_meta_upkeep_and_reef(
         if (cfg.enable_toxin) {
             /* (a) CTRNN-gated (u_tox) ink/toxin plume secretion (1:1 biomass -> T, WTA kin-tag) */
             float u_tox_raw = c_clampf(0.50f + 0.50f * m.nn_out5, 0.0f, 1.0f);
-            float u_tox = (u_tox_raw > 0.25f) ? ((u_tox_raw - 0.25f) / 0.75f) : 0.0f;
+            float u_tox = (u_tox_raw > 0.15f) ? ((u_tox_raw - 0.15f) / 0.85f) : 0.0f;
             if (u_tox > 1e-4f && cfg.kappa_tox > 0.0f) {
                 size_t a0_off = (size_t)s * CFL_MAX_CH * ttot + idx;
                 for (uint32_t c = 1u; c < m.n_ch; c++) {
@@ -4026,6 +4082,7 @@ __global__ void k_pred_pass1(
     const uint32_t * __restrict__ prey_preds,
     const float * __restrict__ buf_prey_M,
     const float * __restrict__ buf_prey_sh_frac,
+    const float * __restrict__ buf_prey_tox_sat,
     const float * __restrict__ buf_sm_jaw,
     const float * __restrict__ w_B,
     float * __restrict__ buf_prey_demand)
@@ -4052,7 +4109,8 @@ __global__ void k_pred_pass1(
     float rf_cov_mult = prey.prey_is_rf ? 1.35f : 0.55f;
     float b_sat = bv / (bv + 0.25f);
     float bcov = cfg.enable_reef ? fminf(rf_cov_mult * cfg.beta_B_cover * b_sat, cfg.reef_cover_cap) : 0.0f;
-    float atten = (1.0f + cfg.gamma_sh * buf_prey_sh_frac[(size_t)j * ttot + idx]) * (1.0f + bcov);
+    float tox_det = cfg.enable_toxin ? (1.0f + 2.5f * buf_prey_tox_sat[(size_t)j * ttot + idx]) : 1.0f;
+    float atten = (1.0f + cfg.gamma_sh * buf_prey_sh_frac[(size_t)j * ttot + idx]) * (1.0f + bcov) * tox_det;
 
     float dem = 0.0f;
     const uint32_t base_off = j * cfg.n_slots;
@@ -4118,7 +4176,9 @@ __global__ void k_pred_pass2_world(
         float rf_cov_mult = prey.prey_is_rf ? 1.35f : 0.55f;
         float b_sat = bv / (bv + 0.25f);
         float bcov = cfg.enable_reef ? fminf(rf_cov_mult * cfg.beta_B_cover * b_sat, cfg.reef_cover_cap) : 0.0f;
-        float atten = (1.0f + cfg.gamma_sh * buf_prey_sh_frac[(size_t)j * ttot + idx]) * (1.0f + bcov);
+        float tox_sat_px = buf_prey_tox_sat[(size_t)j * ttot + idx];
+        float tox_det = cfg.enable_toxin ? (1.0f + 2.5f * tox_sat_px) : 1.0f;
+        float atten = (1.0f + cfg.gamma_sh * buf_prey_sh_frac[(size_t)j * ttot + idx]) * (1.0f + bcov) * tox_det;
         float sc = (dem > 0.85f * mj) ? (0.85f * mj / dem) : 1.0f;
 
         double px_bitten = 0.0;
@@ -4174,7 +4234,7 @@ __global__ void k_pred_pass2_world(
                     buf_A[pa0_off] = p_after;
                     double v_act = (double)p_a0 - (double)p_after;
                     dH_loc += CFL_G_A * v_act;
-                    buf_pred_venom_px[(size_t)pr_slot * ttot + pidx] += (float)(2.0 * v_act);
+                    buf_pred_venom_px[(size_t)pr_slot * ttot + pidx] += (float)(4.0 * v_act);
                 }
             }
         }
@@ -4193,6 +4253,7 @@ __global__ void k_pred_prey_summary(
     const uint32_t * __restrict__ prey_preds,
     const float * __restrict__ buf_prey_M,
     const float * __restrict__ buf_prey_sh_frac,
+    const float * __restrict__ buf_prey_tox_sat,
     const float * __restrict__ buf_prey_demand,
     const float * __restrict__ buf_sm_jaw,
     const float * __restrict__ buf_prey_bitten_px,
@@ -4267,7 +4328,8 @@ __global__ void k_pred_prey_summary(
             float bv = w_B[wy * N + wx];
             float b_sat = bv / (bv + 0.25f);
             float bcov = cfg.enable_reef ? fminf(rf_cov_mult * cfg.beta_B_cover * b_sat, cfg.reef_cover_cap) : 0.0f;
-            float atten = (1.0f + cfg.gamma_sh * buf_prey_sh_frac[j_off + idx]) * (1.0f + bcov);
+            float tox_det = cfg.enable_toxin ? (1.0f + 2.5f * buf_prey_tox_sat[j_off + idx]) : 1.0f;
+            float atten = (1.0f + cfg.gamma_sh * buf_prey_sh_frac[j_off + idx]) * (1.0f + bcov) * tox_det;
             float sc = (dem > 0.85f * mj) ? (0.85f * mj / dem) : 1.0f;
             double rem_factor = 1.0;
             const uint32_t p_end = p0 + chunk;
@@ -5094,6 +5156,8 @@ static void sync_cuda_cfg(CflCudaCtx *ctx, const CflWorld *w) {
     c->enable_hydro_shape = w->p.enable_hydro_shape ? 1u : 0u;
     c->kappa_yaw = w->p.kappa_yaw;
     c->k_form = w->p.k_form;
+    c->enable_fin = w->p.enable_fin ? 1u : 0u;
+    c->mu_fin = w->p.mu_fin;
 }
 
 CflCudaCtx *cfl_cuda_create(const CflWorld *w, int *out_err) {
@@ -5918,7 +5982,7 @@ static int cuda_dispatch_pass_a_core(CflCudaCtx *ctx, uint32_t active_span, uint
     CUDA_CHECK(cudaGetLastError());
 
     k_frot_com_and_compute<<<active_span, 256>>>(
-        ctx->d_cfg, ctx->d_metas, ctx->d_M_loc, ctx->d_M_own, ctx->d_M_sh, ctx->d_frot);
+        ctx->d_cfg, ctx->d_metas, ctx->d_M_loc, ctx->d_M_own, ctx->d_M_sh, ctx->d_A, ctx->d_frot);
     CUDA_CHECK(cudaGetLastError());
 
     /* 7. Flow displacements (Step a-d) + Gather Reintegration + Work/Caps/Margin */
@@ -6217,7 +6281,7 @@ static int cuda_gpu_single_step(CflCudaCtx *ctx, CflWorld *w) {
 
             k_pred_pass1<<<dim3(g2d, g2d, n_act), dim3(16, 16, 1)>>>(
                 ctx->d_cfg, ctx->d_active_slots, ctx->d_metas, ctx->d_prey_preds,
-                ctx->d_prey_M, ctx->d_prey_sh_frac, ctx->d_sm_jaw, ctx->d_B, ctx->d_prey_demand);
+                ctx->d_prey_M, ctx->d_prey_sh_frac, ctx->d_prey_tox_sat, ctx->d_sm_jaw, ctx->d_B, ctx->d_prey_demand);
             CUDA_CHECK(cudaGetLastError());
 
             k_pred_pass2_world<<<gr_w, tg_w>>>(
@@ -6228,7 +6292,7 @@ static int cuda_gpu_single_step(CflCudaCtx *ctx, CflWorld *w) {
 
             k_pred_prey_summary<<<n_act, 256>>>(
                 ctx->d_cfg, ctx->d_active_slots, ctx->d_metas, ctx->d_prey_preds,
-                ctx->d_prey_M, ctx->d_prey_sh_frac, ctx->d_prey_demand, ctx->d_sm_jaw,
+                ctx->d_prey_M, ctx->d_prey_sh_frac, ctx->d_prey_tox_sat, ctx->d_prey_demand, ctx->d_sm_jaw,
                 ctx->d_prey_bitten_px, ctx->d_A, ctx->d_B,
                 ctx->d_prey_tot_bitten, ctx->d_prey_m_rem, ctx->d_pred_bite);
             CUDA_CHECK(cudaGetLastError());
@@ -6476,6 +6540,14 @@ static int mode_parity(int N, int steps, unsigned int seed, bool swimmer_start) 
     CflWorld *wc = cfl_create(&p);
     CflWorld *wg = cfl_create(&p);
     CflGenome g = swimmer_start ? cfl_founder_proto_swimmer() : cfl_founder_4organ_test();
+    if (!swimmer_start) {
+        uint32_t prng = seed ^ 0xA5A5u;
+        cfl_add_organ(&g, ORG_GANGLION, &prng);
+        cfl_add_organ(&g, ORG_TOXIN, &prng);
+        cfl_add_organ(&g, ORG_FIN, &prng);
+        g.brain.bias_out[0] = 0.20f;
+        g.brain.bias_out[1] = -0.25f;
+    }
     for (int k = 0; k < 6; k++) {
         float wx = 40.0f + 32.0f * (float)k;
         float wy = 64.0f + 24.0f * (float)k;
@@ -6623,6 +6695,7 @@ static int mode_resume_test(int N, int steps, unsigned int seed, bool swimmer_st
 static int mode_evolve(int N, int steps, int target_steps, unsigned int seed, int max_orgs_arg,
                        bool swimmer_start, bool enable_budding, bool enable_mitosis,
                        bool enable_toxin, bool enable_shocks, bool enable_hydro,
+                       bool enable_fin, bool hd2x,
                        const char *ckpt_dir, const char *resume_dir, int ckpt_interval_sec,
                        int snap_every,
                        const char *tl_prefix, int tl_stride, int tl_res,
@@ -6677,6 +6750,9 @@ static int mode_evolve(int N, int steps, int target_steps, unsigned int seed, in
         p.enable_toxin = enable_toxin;
         p.enable_shocks = enable_shocks;
         p.enable_hydro_shape = enable_hydro;
+        p.enable_fin = enable_fin;
+        if (hd2x) cfl_apply_hd_scale(&p, 2.0f);
+        float hs = (p.hd_scale > 0.5f) ? p.hd_scale : 1.0f;
 
         w = cfl_create(&p);
         CflGenome g0 = swimmer_start ? cfl_founder_proto_swimmer() : cfl_founder_proto_cell();
@@ -6684,17 +6760,18 @@ static int mode_evolve(int N, int steps, int target_steps, unsigned int seed, in
         uint32_t srng = seed ^ 0x517CC1B7u;
         for (int k = 0; k < n_init; k++) {
             int wm = (k * w->n_wisps) / n_init;
-            float r_seed = w->wisp_cradle[wm] ? 16.0f : w->p.wisp_orbit_r;
+            float r_seed = w->wisp_cradle[wm] ? (16.0f * hs) : w->p.wisp_orbit_r;
             float ring_ang = w->wisp_psi[wm] + 0.15f * ((k & 1) ? 1.0f : -1.0f);
             float wx = w->wisp_x0[wm] + r_seed * cosf(ring_ang);
             float wy = w->wisp_y0[wm] + r_seed * sinf(ring_ang);
             srng = srng * 1664525u + 1013904223u;
             float ang = ((float)(srng >> 16) / 65536.0f) * 6.2831853f;
-            cfl_seed_adult(w, &g0, wx, wy, ang, 75.0f);
+            cfl_seed_adult(w, &g0, wx, wy, ang, 75.0f * hs * hs);
         }
         cfl_reset_ledger(w);
-        printf("[cfl_cuda] Fresh v3.0 evolution: %dx%d, seed=%u, max_orgs=%d, founder=%s\n",
-               N, N, seed, p.max_orgs, swimmer_start ? "SWIMMER(C=2)" : "CELL(C=1)");
+        printf("[cfl_cuda] Fresh v3.0p3 evolution: %dx%d (T=%d, hd=%.1fx), seed=%u, max_orgs=%d, founder=%s, fin=%d\n",
+               N, N, CFL_TILE_SIZE, hs, seed, p.max_orgs, swimmer_start ? "SWIMMER(C=2)" : "CELL(C=1)",
+               p.enable_fin ? 1 : 0);
     }
 
     int effective_target = (target_steps > 0) ? target_steps : (w->step_count + steps);
@@ -6843,6 +6920,8 @@ int main(int argc, char **argv) {
     bool enable_toxin = true;
     bool enable_shocks = true;
     bool enable_hydro = true;
+    bool enable_fin = true;
+    bool hd2x = (CFL_TILE_SIZE >= 128);
     const char *ckpt_dir = NULL;
     const char *resume_dir = NULL;
     int ckpt_interval_sec = 180;
@@ -6866,6 +6945,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--no-toxin")) enable_toxin = false;
         else if (!strcmp(argv[i], "--no-shocks")) enable_shocks = false;
         else if (!strcmp(argv[i], "--no-hydro")) enable_hydro = false;
+        else if (!strcmp(argv[i], "--no-fin")) enable_fin = false;
+        else if (!strcmp(argv[i], "--hd2x")) hd2x = true;
+        else if (!strcmp(argv[i], "--hd1x")) hd2x = false;
         else if (!strcmp(argv[i], "--ckpt-dir") && i + 1 < argc) ckpt_dir = argv[++i];
         else if (!strcmp(argv[i], "--resume-dir") && i + 1 < argc) resume_dir = argv[++i];
         else if (!strcmp(argv[i], "--ckpt-interval-sec") && i + 1 < argc) ckpt_interval_sec = atoi(argv[++i]);
@@ -6888,6 +6970,7 @@ int main(int argc, char **argv) {
         return mode_evolve(N, steps, target_steps, seed, max_orgs,
                            swimmer_start, enable_budding, enable_mitosis,
                            enable_toxin, enable_shocks, enable_hydro,
+                           enable_fin, hd2x,
                            ckpt_dir, resume_dir, ckpt_interval_sec, snap_every,
                            tl_prefix, tl_stride, tl_res, save_out);
     }

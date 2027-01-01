@@ -20,6 +20,7 @@
     --pred: #ff2436;
     --ganglion: #f472b6;
     --toxin: #a3e635;
+    --fin: #22d3ee;
     --reef: #f59e0b;
     --f0: #34d399;
     --f1: #60a5fa;
@@ -389,6 +390,7 @@
       <div><span class="swatch" style="background:var(--pred)"></span>Predator Gland</div>
       <div><span class="swatch" style="background:var(--ganglion)"></span>Ganglion (Brain)</div>
       <div><span class="swatch" style="background:var(--toxin)"></span>Toxin / Ink Plume</div>
+      <div><span class="swatch" style="background:var(--fin)"></span>Fin / Hydrofoil</div>
       <div><span class="swatch" style="background:var(--f0)"></span>F0 Wisps / F1</div>
       <div><span class="swatch" style="background:var(--reef)"></span>Coral Reef B</div>
     </div>
@@ -449,7 +451,7 @@
   // uT0: r=Core/2.5, g=Prop/2.5, b=F0, a=B(Reef)
   // uT1: r=Lineage,  g=F1,       b=Shell/2.0, a=Eye/1.5
   // uT2: r=Fdet,     g=Gland/2.0, b=PredGland/2.0, a=BiomeZ [0=Trench, 0.5=Gyre, 1=Shallows]
-  // uT3: r=Ganglion/1.5, g=ORG_TOXIN/1.5, b=ToxinPlume*2 (16-ch replays; 0 for 12-ch replays)
+  // uT3: r=Ganglion/1.5, g=ORG_TOXIN/1.5, b=ToxinPlume*2, a=ORG_FIN/1.5 (16-ch replays; 0 for 12-ch replays)
   const fsSrc = `#version 300 es
   precision highp float;
   in vec2 vUv;
@@ -526,7 +528,7 @@
     vec4 b = sampleTex(uT1, fract(uv));
     vec4 c = sampleTex(uT2, fract(uv));
     vec4 d = sampleTex(uT3, fract(uv));
-    return a.r + a.g + b.b + b.a + c.g + d.r + d.g;
+    return a.r + a.g + b.b + b.a + c.g + d.r + d.g + d.a;
   }
 
   void main() {
@@ -551,8 +553,9 @@
     float ganglion = t3.r;
     float toxin    = t3.g;
     float plume    = t3.b;
+    float fin      = t3.a;
 
-    float bodyM = core + prop + shell + eye + gland + ganglion + toxin;
+    float bodyM = core + prop + shell + eye + gland + ganglion + toxin + fin;
     vec3 col = vec3(0.015, 0.025, 0.042);
 
     if (uLens == 0) {
@@ -587,7 +590,8 @@
         float wE  = pow(max(0.0, eye * 2.20), 1.45);
         float wGn = pow(max(0.0, ganglion * 1.90), 1.45);
         float wTx = pow(max(0.0, toxin * 1.90), 1.45);
-        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + 1e-5;
+        float wFn = pow(max(0.0, fin * 1.85), 1.45);
+        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + wFn + 1e-5;
 
         vec3 baseHue = (
           vec3(0.08, 0.85, 0.64) * wC  +   // Core: emerald-teal
@@ -597,7 +601,8 @@
           vec3(1.00, 0.14, 0.21) * wPr +   // Predator gland: pure crimson red
           vec3(1.00, 1.00, 1.00) * wE  +   // EyeSpot: bright white photoreceptor
           vec3(0.96, 0.45, 0.71) * wGn +   // Ganglion: soft rose-pink brain tissue
-          vec3(0.64, 0.90, 0.21) * wTx     // Toxin: vivid chartreuse-lime venom gland
+          vec3(0.64, 0.90, 0.21) * wTx +   // Toxin: vivid chartreuse-lime venom gland
+          vec3(0.13, 0.83, 0.93) * wFn     // Fin: cyan-ice hydrofoil / keel
         ) / wSum;
 
         float fill   = smoothstep(0.045, 0.115, bodyM);
@@ -625,7 +630,8 @@
         float wE  = pow(max(0.0, eye * 2.30), 1.35);
         float wGn = pow(max(0.0, ganglion * 1.90), 1.35);
         float wTx = pow(max(0.0, toxin * 1.90), 1.35);
-        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + 1e-5;
+        float wFn = pow(max(0.0, fin * 1.85), 1.35);
+        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + wFn + 1e-5;
         vec3 domHue = (
           vec3(0.08, 0.85, 0.64) * wC  +   // Core: emerald-teal
           vec3(0.17, 0.51, 1.00) * wP  +   // Propulsor: electric blue
@@ -634,10 +640,11 @@
           vec3(1.00, 0.14, 0.21) * wPr +   // Predator gland: pure crimson red
           vec3(1.00, 1.00, 1.00) * wE  +   // EyeSpot: bright white photoreceptor
           vec3(0.96, 0.45, 0.71) * wGn +   // Ganglion: soft rose-pink brain tissue
-          vec3(0.64, 0.90, 0.21) * wTx     // Toxin: vivid chartreuse-lime venom gland
+          vec3(0.64, 0.90, 0.21) * wTx +   // Toxin: vivid chartreuse-lime venom gland
+          vec3(0.13, 0.83, 0.93) * wFn     // Fin: cyan-ice hydrofoil / keel
         ) / wSum;
         // Subtle internal compartment boundary accent where two organs meet (zero harsh plastic rim!)
-        float maxW = max(max(max(wC, wP), max(wS, wG)), max(max(wPr, wE), max(wGn, wTx)));
+        float maxW = max(max(max(wC, wP), max(wS, wG)), max(max(wPr, wE), max(max(wGn, wTx), wFn)));
         float seam = clamp((wSum - maxW) / (maxW + 0.04), 0.0, 1.0) * smoothstep(0.06, 0.22, bodyM);
         float lum = pow(clamp(bodyM * 1.10, 0.0, 1.0), 0.72);
         vec3 orgCol = domHue * (0.28 + 0.88 * lum);
@@ -1043,6 +1050,7 @@
     else if (rx >= 0 && rx < 6) tags.push(`Gl(${rxNames[rx]})`);
     if (flg & 32) tags.push('Gng');
     if (flg & 64) tags.push('Tox');
+    if (flg & 128) tags.push('Fin');
     return `<b>#${id}</b> · Gen ${gen} · C=${C} H=${H} · M=${Number(m).toFixed(0)} · [${tags.join('+') || 'Core'}] @ (${Number(wx).toFixed(0)},${Number(wy).toFixed(0)})`;
   }
 
@@ -1100,12 +1108,13 @@
     }
 
     const toxHtml = f.tox_pct != null ? ` <span style="color:var(--toxin)">Tx ${Math.round(f.tox_pct)}%</span>` : '';
+    const finHtml = f.fin_pct != null ? ` <span style="color:var(--fin)">Fn ${Math.round(f.fin_pct)}%</span>` : '';
     document.getElementById(ids.ch0).innerHTML =
       `<span style="color:var(--prop)">P ${Math.round(f.prop_pct ?? 0)}%</span> ` +
       `<span style="color:var(--shell)">S ${Math.round(f.shell_pct ?? 0)}%</span> ` +
       `<span style="color:var(--eye)">E ${Math.round(f.eye_pct ?? 0)}%</span> ` +
       `<span style="color:var(--gland)">G ${Math.round(f.gland_pct ?? 0)}%</span> ` +
-      `<span style="color:#fff">B ${Math.round(f.brn_pct ?? 0)}%</span>` + toxHtml;
+      `<span style="color:#fff">B ${Math.round(f.brn_pct ?? 0)}%</span>` + toxHtml + finHtml;
     const shapeHtml = (f.mean_aspect != null && f.mean_asym != null)
       ? ` · Asp ${f.mean_aspect.toFixed(2)} Asy ${f.mean_asym.toFixed(2)}` : '';
     document.getElementById(ids.ch1).innerHTML =
@@ -1123,6 +1132,7 @@
       { color: '#f472b6', get: x => x.eye_pct },
       { color: '#a78bfa', get: x => x.gland_pct },
       { color: '#a3e635', get: x => x.tox_pct },
+      { color: '#22d3ee', get: x => x.fin_pct },
       { color: '#e2e8f0', get: x => x.brn_pct, dashed: true },
     ], 0, 100);
     drawChart(pane, pane.chartIds.complex, [

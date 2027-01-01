@@ -52,9 +52,10 @@ typedef enum {
     ORG_EYESPOT   = 3,
     ORG_GLAND     = 4,
     ORG_GANGLION  = 5,
-    ORG_TOXIN     = 6
+    ORG_TOXIN     = 6,
+    ORG_FIN       = 7
 } CflOrganType;
-#define CFL_N_ORG_TYPES 7
+#define CFL_N_ORG_TYPES 8
 
 typedef enum {
     SHOCK_NONE   = 0,
@@ -361,6 +362,10 @@ typedef struct {
     bool  enable_hydro_shape;  // true   3-moment shape-coupled hydrodynamics (form drag + yaw torque + weathercock)
     float kappa_yaw;           // 4.50f  hydrodynamic yaw torque from lateral drag asymmetry
     float k_form;              // 0.35f  frontal cross-section form-drag coefficient on max(0, W_perp/L_par - 0.60)
+
+    // v3.0 Phase 3: ORG_FIN anisotropic hydrofoil/keel & Toxin/Eye polish (CFLSNAP1 v8)
+    bool  enable_fin;          // true   lightweight anisotropic hydrofoil/keel/steering fin organ
+    float mu_fin;              // 0.005f basal tissue upkeep for ORG_FIN
 } CflParams;
 
 typedef struct {
