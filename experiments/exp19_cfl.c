@@ -761,7 +761,8 @@ typedef enum {
     KO_H2_NET   = 10, // Truncate n_hidden -> CFL_BASE_H (2), removing both H > 2 function & mu_H upkeep
     KO_GANGLION = 11, // Drop all ORG_GANGLION channels & truncate n_hidden -> CFL_BASE_H (2)
     KO_TOXIN    = 12, // Drop all ORG_TOXIN channels & zero u_tox output head
-    KO_FIN      = 13  // Drop all ORG_FIN hydrofoil channels
+    KO_FIN      = 13, // Drop all ORG_FIN hydrofoil channels
+    KO_TENTACLE = 14  // Drop all ORG_TENTACLE channels & zero tentacle sensor/motor weights
 } CflKnockout;
 
 static CflGenome apply_knockout(CflGenome g, CflKnockout ko) {
@@ -835,6 +836,15 @@ static CflGenome apply_knockout(CflGenome g, CflKnockout ko) {
     } else if (ko == KO_FIN) {
         for (int c = g.n_ch - 1; c >= 1; c--) {
             if (g.organs[c].type == ORG_FIN) cfl_drop_organ(&g, c);
+        }
+    } else if (ko == KO_TENTACLE) {
+        for (int c = g.n_ch - 1; c >= 1; c--) {
+            if (g.organs[c].type == ORG_TENTACLE) cfl_drop_organ(&g, c);
+        }
+        g.brain.bias_out[6] = 0.0f;
+        for (int h = 0; h < CFL_MAX_H; h++) {
+            g.brain.W_in[h][18] = 0.0f;
+            g.brain.W_out[6][h] = 0.0f;
         }
     }
     return g;
@@ -1667,7 +1677,7 @@ static int test_v3_p2_ink_plume_and_kin(void) {
     g_tox.kin_tag[0] = 0.15f; g_tox.kin_tag[1] = 0.15f;
     cfl_sort_organs(&g_tox);
 
-    // 1. Deadzone check: nn_out[5] = -0.80 -> u_tox = 0.10 <= 0.15 -> ZERO toxin emitted!
+    // 1. Deadzone check: nn_out[5] = -0.80 -> u_tox_raw = 0.10 <= 0.20 -> ZERO toxin emitted!
     double T_silent = 0.0;
     {
         CflParams p = cfl_default_params(128, 32201u);
@@ -1899,7 +1909,7 @@ static int test_v3_p2_aperiodic_shocks(void) {
 }
 
 static int test_v3_p2_snapshot_and_ko(void) {
-    printf("\n[P2.5] CFLSNAP1 v8 Round-Trip, v6/v7 Backward-Compat Load & KO_TOXIN / KO_FIN\n");
+    printf("\n[P2.5] CFLSNAP1 v9 Round-Trip, v6/v7/v8 Backward-Compat Load & KO_TOXIN / KO_FIN / KO_TENTACLE\n");
     CflParams p = cfl_default_params(128, 32401u);
     p.enable_mutation = false; p.enable_budding = false; p.enable_pde_mitosis = false;
     p.force_ctrnn_override = true; p.forced_nn_out[5] = 1.0f;
@@ -1907,6 +1917,7 @@ static int test_v3_p2_snapshot_and_ko(void) {
     CflGenome gt = cfl_founder_proto_swimmer();
     cfl_add_organ(&gt, ORG_TOXIN, NULL);
     cfl_add_organ(&gt, ORG_FIN, NULL);
+    cfl_add_organ(&gt, ORG_TENTACLE, NULL);
     cfl_sort_organs(&gt);
     cfl_seed_adult(w, &gt, 64.0f, 64.0f, 0.0f, 70.0f);
     for (int s = 0; s < 15; s++) cfl_step(w);
@@ -1942,6 +1953,11 @@ static int test_v3_p2_snapshot_and_ko(void) {
     bool ko_fin_ok = (g_kf.n_ch == gt.n_ch - 1);
     for (int c = 1; c < g_kf.n_ch; c++) {
         if (g_kf.organs[c].type == ORG_FIN) ko_fin_ok = false;
+    }
+    CflGenome g_kt = apply_knockout(gt, KO_TENTACLE);
+    bool ko_tent_ok = (g_kt.n_ch == gt.n_ch - 1 && fabsf(g_kt.brain.bias_out[6]) < 1e-6f);
+    for (int c = 1; c < g_kt.n_ch; c++) {
+        if (g_kt.organs[c].type == ORG_TENTACLE) ko_tent_ok = false;
     }
 
     // Optional v6 & v7 backward-compatibility load tests on real S3DF checkpoints if present
@@ -1983,9 +1999,9 @@ static int test_v3_p2_snapshot_and_ko(void) {
         }
     }
 
-    int pass = (saved && fin_param_ok && max_t_diff == 0.0 && E_diff < 1e-9 && ko_ok && ko_fin_ok && compat_ok);
-    printf("  v8_rt(saved=%d fin_p=%d max|dT|=%.1e dE=%.1e) | ko(tox=%d fin=%d) | compat(v6=%d/%.1e v7=%d/%.1e ok=%d) | %s\n",
-           saved, fin_param_ok, max_t_diff, E_diff, ko_ok, ko_fin_ok, v6_alive, v6_rdE, v7_alive, v7_rdE, compat_ok, pass ? "PASS" : "FAIL");
+    int pass = (saved && fin_param_ok && max_t_diff == 0.0 && E_diff < 1e-9 && ko_ok && ko_fin_ok && ko_tent_ok && compat_ok);
+    printf("  v9_rt(saved=%d fin_p=%d max|dT|=%.1e dE=%.1e) | ko(tox=%d fin=%d tent=%d) | compat(v6=%d/%.1e v7=%d/%.1e ok=%d) | %s\n",
+           saved, fin_param_ok, max_t_diff, E_diff, ko_ok, ko_fin_ok, ko_tent_ok, v6_alive, v6_rdE, v7_alive, v7_rdE, compat_ok, pass ? "PASS" : "FAIL");
     return pass;
 }
 
@@ -2149,46 +2165,53 @@ static int test_v3_p3_fin_hydro_and_toxin_reflex(void) {
         cfl_destroy(w);
     }
 
-    // 3. Asymmetric Fin causes strong yaw spinout; symmetric Fin boosts CTRNN turning
+    // 3. Asymmetric Fin causes strong yaw spinout; symmetric Fin boosts BOTH straight cruise speed & CTRNN turning
     double d_ang_fin_sym = 0.0, d_ang_fin_asym = 0.0;
     double d_turn_base = 0.0, d_turn_fin = 0.0;
-    for (int k = 0; k < 4; k++) {
+    double dist_base_straight = 0.0, dist_fin_straight = 0.0;
+    for (int k = 0; k < 5; k++) {
         CflParams p = cfl_default_params(128, 32610u + (unsigned)k);
         p.enable_food = false; p.enable_wisps = false; p.enable_biomes = false;
         p.enable_predation = false; p.enable_budding = false; p.enable_pde_mitosis = false;
         p.enable_senescence = false; p.enable_shocks = false;
         p.force_ctrnn_override = true;
         p.forced_nn_out[0] = 0.8f;
-        p.forced_nn_out[1] = (k >= 2) ? 0.55f : 0.0f;
+        p.forced_nn_out[1] = (k == 2 || k == 3) ? 0.55f : 0.0f;
         CflWorld *w = cfl_create(&p);
         CflGenome g = cfl_founder_proto_swimmer();
-        if (k != 2) {
+        if (k != 2 && k != 4) {
             cfl_add_organ(&g, ORG_FIN, NULL);
             for (int c = 1; c < g.n_ch; c++) {
                 if (g.organs[c].type == ORG_FIN) {
-                    g.organs[c].target_frac = 0.22f;
+                    g.organs[c].target_frac = (k == 0) ? 0.14f : 0.22f;
                     g.organs[c].init_angle = (k == 1) ? +1.35f : 0.0f;
-                    g.organs[c].init_radius = 0.85f;
-                    g.organs[c].h_bilat = (k == 1) ? 0.0f : +0.90f;
-                    g.organs[c].h_from_prop = 0.0f;
+                    g.organs[c].init_radius = (k == 0) ? 0.68f : 0.85f;
+                    g.organs[c].h_bilat = (k == 1) ? 0.0f : +0.70f;
+                    g.organs[c].h_from_prop = (k == 0) ? 0.40f : 0.0f;
                 }
             }
             cfl_sort_organs(&g);
         }
-        int sl = cfl_seed_adult(w, &g, 64.0f, 64.0f, 0.0f, 90.0f);
+        // k=0 adds a 14% Fin onto the same 90-mass Core+Prop engine (M=105) so we test pure hydrodynamic boost!
+        float seed_m = (k == 0) ? 105.0f : 90.0f;
+        int sl = cfl_seed_adult(w, &g, 40.0f, 64.0f, 0.0f, seed_m);
         cfl_reset_ledger(w);
+        float x0 = w->orgs[sl].com_wx;
         float a0 = atan2f(w->orgs[sl].heading_y, w->orgs[sl].heading_x);
         for (int s = 0; s < 70; s++) cfl_step(w);
         float a1 = atan2f(w->orgs[sl].heading_y, w->orgs[sl].heading_x);
         float da = a1 - a0;
         while (da >  3.14159265f) da -= 6.2831853f;
         while (da < -3.14159265f) da += 6.2831853f;
+        double dx = (double)(w->orgs[sl].com_wx - x0);
+        if (dx < -64.0) dx += 128.0;
         double rdE = cfl_ledger_rel_err(w);
         if (rdE > max_rdE) max_rdE = rdE;
-        if (k == 0) d_ang_fin_sym = fabs((double)da);
+        if (k == 0) { d_ang_fin_sym = fabs((double)da); dist_fin_straight = dx; }
         else if (k == 1) d_ang_fin_asym = (double)da;
         else if (k == 2) d_turn_base = fabs((double)da);
-        else d_turn_fin = fabs((double)da);
+        else if (k == 3) d_turn_fin = fabs((double)da);
+        else dist_base_straight = dx;
         cfl_destroy(w);
     }
 
@@ -2255,20 +2278,304 @@ static int test_v3_p3_fin_hydro_and_toxin_reflex(void) {
         }
     }
 
+    CflParams p_def = cfl_default_params(128, 32699u);
+    bool ok_upkeep = (p_def.mu_fin > p_def.mu_eye && p_def.mu_fin < p_def.mu_shell && p_def.mu_toxin < p_def.mu_shell);
     bool ok_still = (v_fin_only < 0.002);
     bool ok_eye   = (d_ang_eye < 0.025);
-    bool ok_fin   = (d_ang_fin_sym < 0.025 && d_ang_fin_asym > 0.10 && d_turn_fin > 1.15 * d_turn_base);
-    bool ok_tox   = (T_rest < 1e-6 && T_bitten > 0.05 && prey_loss_tox < 0.85 * prey_loss_notox);
+    bool ok_fin   = (d_ang_fin_sym < 0.025 && d_ang_fin_asym > 0.10 &&
+                     d_turn_fin > 1.15 * d_turn_base && dist_fin_straight > dist_base_straight + 0.05);
+    bool ok_tox   = (T_rest < 1e-6 && T_bitten > 0.20 && prey_loss_tox < 0.78 * prey_loss_notox);
     bool ok_cons  = (max_rdE < 1e-6);
-    int pass = (ok_still && ok_eye && ok_fin && ok_tox && ok_cons);
-    printf("  v_fin=%.4f | eye_yaw=%.3f | fin(sym=%.3f asym=%+.3f turn=%.2f>%.2f) | tox(rest=%.3f bite=%.2f loss=%.1f<%.1f) | dE=%.1e | %s\n",
-           v_fin_only, d_ang_eye, d_ang_fin_sym, d_ang_fin_asym, d_turn_fin, d_turn_base,
-           T_rest, T_bitten, prey_loss_tox, prey_loss_notox, max_rdE, pass ? "PASS" : "FAIL");
+    int pass = (ok_upkeep && ok_still && ok_eye && ok_fin && ok_tox && ok_cons);
+    printf("  v_fin=%.4f | eye_yaw=%.3f | fin(sym=%.3f asym=%+.3f cruise=%.2f>%.2f turn=%.2f>%.2f) | tox(rest=%.3f bite=%.2f loss=%.1f<%.1f) | dE=%.1e | %s\n",
+           v_fin_only, d_ang_eye, d_ang_fin_sym, d_ang_fin_asym, dist_fin_straight, dist_base_straight,
+           d_turn_fin, d_turn_base, T_rest, T_bitten, prey_loss_tox, prey_loss_notox, max_rdE, pass ? "PASS" : "FAIL");
+    return pass;
+}
+
+static int test_v3_1a_scale_lifecycle(void) {
+    printf("\n[P2.8] v3.1a: Scale-Respecting Large-Creature Lifecycle (R<=15 Cohesion, Overstuffed Swimmer Cleavage, R>=8 Floor)\n");
+    double max_rdE = 0.0;
+
+    // 1. Genuine large-R (R=13.5, M=230 < M_cap=384) adult stays cohesive single body with zero premature fission
+    int big_alive = 0, big_mit = 0;
+    double big_rgyr_ratio = 99.0;
+    {
+        CflParams p = cfl_default_params(256, 32701u);
+        p.enable_food = false; p.enable_wisps = false; p.enable_biomes = false;
+        p.enable_predation = false; p.enable_budding = false; p.enable_pde_mitosis = true;
+        p.enable_senescence = false; p.enable_shocks = false; p.enable_mutation = false;
+        p.T_mat = 50;
+        CflWorld *w = cfl_create(&p);
+        CflGenome g = cfl_founder_proto_swimmer();
+        g.R = 13.5f;
+        int sl = cfl_seed_adult(w, &g, 128.0f, 128.0f, 0.0f, 230.0f);
+        cfl_reset_ledger(w);
+        for (int s = 0; s < 120; s++) cfl_step(w);
+        double rdE = cfl_ledger_rel_err(w);
+        if (rdE > max_rdE) max_rdE = rdE;
+        big_alive = cfl_alive_count(w);
+        big_mit = w->total_mitosis;
+        // Measure radius of gyration of Core around core_com
+        const CflOrg *o = &w->orgs[sl];
+        double sm = 0.0, sr2 = 0.0;
+        if (o->alive) {
+            for (int y = 0; y < CFL_TILE_SIZE; y++) {
+                for (int x = 0; x < CFL_TILE_SIZE; x++) {
+                    float v = o->A[0][y * CFL_TILE_SIZE + x];
+                    if (v > 1e-6f) {
+                        float dx = (float)x - o->core_com_tx;
+                        float dy = (float)y - o->core_com_ty;
+                        if (dx > 0.5f * CFL_TILE_SIZE) dx -= CFL_TILE_SIZE;
+                        if (dx < -0.5f * CFL_TILE_SIZE) dx += CFL_TILE_SIZE;
+                        if (dy > 0.5f * CFL_TILE_SIZE) dy -= CFL_TILE_SIZE;
+                        if (dy < -0.5f * CFL_TILE_SIZE) dy += CFL_TILE_SIZE;
+                        sm += v;
+                        sr2 += v * (dx * dx + dy * dy);
+                    }
+                }
+            }
+        }
+        big_rgyr_ratio = (sm > 1e-6) ? (sqrt(sr2 / sm) / (double)g.R) : 99.0;
+        cfl_destroy(w);
+    }
+
+    // 2. Overstuffed small-R (R=7.7) swimmer in rich food cleaves cleanly without ballooning
+    int ov_mit = 0, ov_alive = 0;
+    double ov_max_m = 0.0;
+    {
+        CflParams p = cfl_default_params(256, 32702u);
+        p.enable_wisps = false; p.enable_biomes = false;
+        p.enable_predation = false; p.enable_budding = false; p.enable_pde_mitosis = true;
+        p.enable_senescence = false; p.enable_shocks = false; p.enable_mutation = false;
+        p.T_mat = 50;
+        CflWorld *w = cfl_create(&p);
+        for (int i = 0; i < 256 * 256; i++) w->F0[i] = 0.35f;
+        CflGenome g = cfl_founder_proto_swimmer();
+        cfl_seed_adult(w, &g, 128.0f, 128.0f, 0.0f, 165.0f);
+        cfl_reset_ledger(w);
+        for (int s = 0; s < 1200; s++) {
+            cfl_step(w);
+            for (int i = 0; i < w->max_orgs; i++) {
+                if (!w->orgs[i].alive) continue;
+                double m = cfl_org_mass(&w->orgs[i]);
+                if (m > ov_max_m) ov_max_m = m;
+            }
+            if (w->total_mitosis >= 2) break;
+        }
+        double rdE = cfl_ledger_rel_err(w);
+        if (rdE > max_rdE) max_rdE = rdE;
+        ov_mit = w->total_mitosis;
+        ov_alive = cfl_alive_count(w);
+        cfl_destroy(w);
+    }
+
+    // 3. Anti-shrinking R>=8 floor differential test at R=7.0:
+    //    Without floor: m_cap_R = 135*(7/8)^2 = 103.4 -> M=150 (> 1.35*103.4=139.5) would fire swim_m2 + extensile!
+    //    With R>=8 floor: m_cap_R = 135.0 -> M=150 (< 1.25*135=168.75) has ZERO m=2/extensile effect (diff==0 vs mitosis-off),
+    //    while M=195 (> 1.35*135=182.25) DOES activate swim_m2 + extensile cleavage (diff > 0.05 vs mitosis-off).
+    double d_below = 99.0, d_above = 0.0;
+    for (int pass_i = 0; pass_i < 2; pass_i++) {
+        float m_seed = (pass_i == 0) ? 150.0f : 195.0f;
+        CflParams p_on = cfl_default_params(128, 32703u);
+        p_on.enable_food = false; p_on.enable_wisps = false; p_on.enable_biomes = false;
+        p_on.enable_predation = false; p_on.enable_budding = false; p_on.enable_pde_mitosis = true;
+        p_on.enable_senescence = false; p_on.enable_shocks = false; p_on.enable_mutation = false;
+        p_on.T_mat = 5;
+        CflParams p_off = p_on;
+        p_off.enable_pde_mitosis = false;
+        CflWorld *w_on = cfl_create(&p_on), *w_off = cfl_create(&p_off);
+        CflGenome g = cfl_founder_proto_swimmer();
+        g.R = 7.0f;
+        int sl_on = cfl_seed_adult(w_on, &g, 64.0f, 64.0f, 0.0f, m_seed);
+        int sl_off = cfl_seed_adult(w_off, &g, 64.0f, 64.0f, 0.0f, m_seed);
+        for (int s = 0; s < 25; s++) { cfl_step(w_on); cfl_step(w_off); }
+        double md = 0.0;
+        for (int k = 0; k < CFL_TILE_SIZE * CFL_TILE_SIZE; k++) {
+            double d = fabs((double)w_on->orgs[sl_on].A[0][k] - (double)w_off->orgs[sl_off].A[0][k]);
+            if (d > md) md = d;
+        }
+        if (pass_i == 0) d_below = md; else d_above = md;
+        cfl_destroy(w_on); cfl_destroy(w_off);
+    }
+    bool floor_ok = (d_below < 1e-6 && d_above > 0.02);
+
+    bool ok_big   = (big_alive == 1 && big_mit == 0 && big_rgyr_ratio < 0.72);
+    bool ok_cleav = (ov_mit >= 1 && ov_alive >= 2 && ov_max_m < 310.0);
+    bool ok_cons  = (max_rdE < 1e-6);
+    int pass = (ok_big && ok_cleav && floor_ok && ok_cons);
+    printf("  bigR13.5(alive=%d mit=%d rgyr/R=%.2f) | overstuffR7.7(mit=%d alive=%d maxM=%.1f) | R7_floor(d150=%.1e d195=%.3f) | dE=%.1e | %s\n",
+           big_alive, big_mit, big_rgyr_ratio, ov_mit, ov_alive, ov_max_m, d_below, d_above, max_rdE, pass ? "PASS" : "FAIL");
+    return pass;
+}
+
+static int test_v3_1b_tentacle(void) {
+    printf("\n[P2.9] v3.1b: ORG_TENTACLE (0 Free Thrust, Deploy/Retract, Newton-3rd-Law Grapple, Shell/Tox Counters & Reef Anchor)\n");
+    double max_rdE = 0.0;
+
+    // 1. Zero free thrust on stationary Core + Tentacle under full deploy (+1) & retract (-1)
+    double v_tent_only = 0.0;
+    {
+        CflParams p = cfl_default_params(128, 32801u);
+        p.enable_food = false; p.enable_wisps = false; p.enable_biomes = false;
+        p.enable_predation = false; p.enable_budding = false; p.enable_pde_mitosis = false;
+        p.enable_senescence = false; p.enable_shocks = false;
+        p.force_ctrnn_override = true;
+        p.forced_nn_out[6] = +1.0f;
+        CflWorld *w = cfl_create(&p);
+        CflGenome g = cfl_founder_proto_cell();
+        cfl_add_organ(&g, ORG_TENTACLE, NULL);
+        cfl_sort_organs(&g);
+        int sl = cfl_seed_adult(w, &g, 64.0f, 64.0f, 0.0f, 75.0f);
+        cfl_reset_ledger(w);
+        float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+        get_channel_world_com(w, &w->orgs[sl], 0, &x0, &y0);
+        for (int s = 0; s < 50; s++) cfl_step(w);
+        w->p.forced_nn_out[6] = -1.0f;
+        for (int s = 0; s < 50; s++) cfl_step(w);
+        get_channel_world_com(w, &w->orgs[sl], 0, &x1, &y1);
+        v_tent_only = (double)torus_dist(x0, y0, x1, y1, 128.0f) / 100.0;
+        double rdE = cfl_ledger_rel_err(w);
+        if (rdE > max_rdE) max_rdE = rdE;
+        cfl_destroy(w);
+    }
+
+    // 2. Deploy extends tentacle radius farther from Core than Retract
+    double r_deploy = 0.0, r_retract = 0.0;
+    for (int mode = 0; mode < 2; mode++) {
+        CflParams p = cfl_default_params(128, 32802u);
+        p.enable_food = false; p.enable_wisps = false; p.enable_biomes = false;
+        p.enable_predation = false; p.enable_budding = false; p.enable_pde_mitosis = false;
+        p.enable_senescence = false; p.enable_shocks = false;
+        p.force_ctrnn_override = true;
+        p.forced_nn_out[6] = (mode == 0) ? +1.0f : -1.0f;
+        CflWorld *w = cfl_create(&p);
+        CflGenome g = cfl_founder_proto_cell();
+        cfl_add_organ(&g, ORG_TENTACLE, NULL);
+        cfl_sort_organs(&g);
+        int sl = cfl_seed_adult(w, &g, 64.0f, 64.0f, 0.0f, 80.0f);
+        for (int s = 0; s < 40; s++) cfl_step(w);
+        const CflOrg *o = &w->orgs[sl];
+        int tc = -1;
+        for (int c = 1; c < o->genome.n_ch; c++) if (o->genome.organs[c].type == ORG_TENTACLE) tc = c;
+        double sm = 0.0, sr = 0.0;
+        if (tc >= 0) {
+            for (int y = 0; y < CFL_TILE_SIZE; y++) {
+                for (int x = 0; x < CFL_TILE_SIZE; x++) {
+                    float v = o->A[tc][y * CFL_TILE_SIZE + x];
+                    if (v > 1e-6f) {
+                        float dx = (float)x - o->core_com_tx;
+                        float dy = (float)y - o->core_com_ty;
+                        if (dx > 0.5f * CFL_TILE_SIZE) dx -= CFL_TILE_SIZE;
+                        if (dx < -0.5f * CFL_TILE_SIZE) dx += CFL_TILE_SIZE;
+                        if (dy > 0.5f * CFL_TILE_SIZE) dy -= CFL_TILE_SIZE;
+                        if (dy < -0.5f * CFL_TILE_SIZE) dy += CFL_TILE_SIZE;
+                        sm += v;
+                        sr += v * sqrt((double)(dx * dx + dy * dy));
+                    }
+                }
+            }
+        }
+        if (mode == 0) r_deploy = (sm > 1e-6) ? (sr / sm) : 0.0;
+        else           r_retract = (sm > 1e-6) ? (sr / sm) : 0.0;
+        cfl_destroy(w);
+    }
+
+    // 3. Exact Newton's 3rd Law Grapple + Shell slip + Toxin sting recoil + Tactile sensor in[18]
+    double mom_err = 99.0, g_plain = 0.0, g_shell = 0.0, g_tox = 0.0;
+    double touch_val = 0.0;
+    for (int mode = 0; mode < 3; mode++) {
+        CflParams p = cfl_default_params(128, 32810u + (unsigned)mode);
+        p.enable_food = false; p.enable_wisps = false; p.enable_biomes = false;
+        p.enable_predation = false; p.enable_budding = false; p.enable_pde_mitosis = false;
+        p.enable_senescence = false; p.enable_shocks = false;
+        p.force_ctrnn_override = true;
+        p.forced_nn_out[6] = -1.0f; // Active reel-in!
+        CflWorld *w = cfl_create(&p);
+        CflGenome ga = cfl_founder_proto_cell();
+        ga.kin_tag[0] = 0.10f; ga.kin_tag[1] = 0.10f;
+        cfl_add_organ(&ga, ORG_TENTACLE, NULL);
+        for (int c = 1; c < ga.n_ch; c++) {
+            if (ga.organs[c].type == ORG_TENTACLE) { ga.organs[c].init_angle = 0.0f; ga.organs[c].init_radius = 0.65f; ga.organs[c].target_frac = 0.22f; }
+        }
+        cfl_sort_organs(&ga);
+
+        CflGenome gb = cfl_founder_proto_cell();
+        gb.kin_tag[0] = 0.90f; gb.kin_tag[1] = 0.90f;
+        if (mode == 1) {
+            cfl_add_organ(&gb, ORG_SHELL, NULL);
+            for (int c = 1; c < gb.n_ch; c++) if (gb.organs[c].type == ORG_SHELL) gb.organs[c].target_frac = 0.45f;
+        } else if (mode == 2) {
+            cfl_add_organ(&gb, ORG_TOXIN, NULL);
+            for (int c = 1; c < gb.n_ch; c++) if (gb.organs[c].type == ORG_TOXIN) gb.organs[c].target_frac = 0.30f;
+        }
+        cfl_sort_organs(&gb);
+
+        int sa = cfl_seed_adult(w, &ga, 58.0f, 64.0f, 0.0f, 120.0f); // Heavy grappler (2x mass)
+        int sb = cfl_seed_adult(w, &gb, 70.0f, 64.0f, 0.0f, 60.0f);  // Lighter target
+        cfl_reset_ledger(w);
+        cfl_step(w);
+        double ma = cfl_org_mass(&w->orgs[sa]);
+        double mb = cfl_org_mass(&w->orgs[sb]);
+        double gax = w->orgs[sa].grapple_dx, gbx = w->orgs[sb].grapple_dx;
+        if (mode == 0) {
+            g_plain = fabs(gbx);
+            touch_val = w->orgs[sa].tent_touch;
+            // Exact momentum balance: M_a * gax + M_b * gbx == 0 (within tiny core-work mass delta)
+            mom_err = fabs(ma * gax + mb * gbx) / (fabs(mb * gbx) + 1e-9);
+        } else if (mode == 1) {
+            g_shell = fabs(gbx);
+        } else {
+            g_tox = fabs(gbx);
+        }
+        for (int s = 0; s < 10; s++) cfl_step(w);
+        double rdE = cfl_ledger_rel_err(w);
+        if (rdE > max_rdE) max_rdE = rdE;
+        cfl_destroy(w);
+    }
+
+    // 4. Coral Reef Holdfast Anchoring damps strong gyre current drift on Core COM!
+    double drift_free = 0.0, drift_anch = 0.0;
+    for (int mode = 0; mode < 2; mode++) {
+        CflParams p = cfl_default_params(128, 32820u);
+        p.enable_food = false; p.enable_wisps = false; p.enable_biomes = true;
+        p.enable_predation = false; p.enable_budding = false; p.enable_pde_mitosis = false;
+        p.enable_senescence = false; p.enable_shocks = false; p.enable_reef = true;
+        p.force_ctrnn_override = true;
+        p.forced_nn_out[6] = (mode == 1) ? +1.0f : -1.0f; // mode 1 anchors, mode 0 tucks!
+        CflWorld *w = cfl_create(&p);
+        for (int i = 0; i < 128 * 128; i++) w->B[i] = 0.55f;
+        CflGenome g = cfl_founder_proto_cell();
+        cfl_add_organ(&g, ORG_TENTACLE, NULL);
+        cfl_sort_organs(&g);
+        int sl = cfl_seed_adult(w, &g, 63.0f, 126.0f, 0.0f, 75.0f); // peak gyre jet!
+        cfl_reset_ledger(w);
+        float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+        get_channel_world_com(w, &w->orgs[sl], 0, &x0, &y0);
+        for (int s = 0; s < 60; s++) cfl_step(w);
+        get_channel_world_com(w, &w->orgs[sl], 0, &x1, &y1);
+        double d = (double)torus_dist(x0, y0, x1, y1, 128.0f);
+        if (mode == 0) drift_free = d; else drift_anch = d;
+        double rdE = cfl_ledger_rel_err(w);
+        if (rdE > max_rdE) max_rdE = rdE;
+        cfl_destroy(w);
+    }
+
+    bool ok_still   = (v_tent_only < 0.002);
+    bool ok_ext     = (r_deploy > r_retract + 0.85);
+    bool ok_grapple = (touch_val > 0.20 && g_plain > 0.02 && mom_err < 0.02 &&
+                       g_shell < 0.85 * g_plain && g_tox < 0.85 * g_plain);
+    bool ok_anchor  = (drift_free > 0.30 && drift_anch < 0.45 * drift_free);
+    bool ok_cons    = (max_rdE < 1e-6);
+    int pass = (ok_still && ok_ext && ok_grapple && ok_anchor && ok_cons);
+    printf("  v_still=%.4f | r(dep=%.2f>ret=%.2f) | grap(t=%.2f plain=%.3f sh=%.3f tox=%.3f momErr=%.3f) | anch(%.2f<%.2f) | dE=%.1e | %s\n",
+           v_tent_only, r_deploy, r_retract, touch_val, g_plain, g_shell, g_tox, mom_err,
+           drift_anch, drift_free, max_rdE, pass ? "PASS" : "FAIL");
     return pass;
 }
 
 static int test_v3_p2_mode(void) {
-    printf("\n=== COMBINATORIAL FLOW-LENIA v3.0 PHASE 2/3 VERIFICATION (`--mode test_v3_p2`) ===\n");
+    printf("\n=== COMBINATORIAL FLOW-LENIA v3.0/v3.1 VERIFICATION (`--mode test_v3_p2`) ===\n");
     int t1 = test_v3_p2_exploit_and_ganglion();
     int t2 = test_v3_p2_contact_venom();
     int t3 = test_v3_p2_ink_plume_and_kin();
@@ -2276,11 +2583,13 @@ static int test_v3_p2_mode(void) {
     int t5 = test_v3_p2_snapshot_and_ko();
     int t6 = test_v3_p2_hydro_sculpting();
     int t7 = test_v3_p3_fin_hydro_and_toxin_reflex();
-    int tot = t1 + t2 + t3 + t4 + t5 + t6 + t7;
+    int t8 = test_v3_1a_scale_lifecycle();
+    int t9 = test_v3_1b_tentacle();
+    int tot = t1 + t2 + t3 + t4 + t5 + t6 + t7 + t8 + t9;
     printf("\n=========================================================\n");
-    printf("  v3.0 PHASE 2/3 SUMMARY: %d/7 PASSED\n", tot);
+    printf("  v3.0/v3.1 SUMMARY: %d/9 PASSED\n", tot);
     printf("=========================================================\n");
-    return (tot == 7) ? 0 : 1;
+    return (tot == 9) ? 0 : 1;
 }
 
 // =========================================================================
@@ -2959,9 +3268,9 @@ static void run_evolve(int N, int steps, int target_steps, unsigned int seed, in
                s_q1_0, s_q2_q1, s_q3_q2, s_q4_q3);
         fflush(stdout);
 
-        const char *ko_names[13] = {"CTRNN", "REC", "EYE", "SHELL", "PROP", "BIO", "PRED", "SM_CH", "H2_FN", "H2_NT", "GANG", "TOXIN", "FIN"};
-        const CflKnockout kos[13] = {KO_CTRNN, KO_REC, KO_EYE, KO_SHELL, KO_PROP, KO_BIO, KO_PRED, KO_SMALL_CH, KO_H2_FUNC, KO_H2_NET, KO_GANGLION, KO_TOXIN, KO_FIN};
-        for (int k = 0; k < 13; k++) {
+        const char *ko_names[14] = {"CTRNN", "REC", "EYE", "SHELL", "PROP", "BIO", "PRED", "SM_CH", "H2_FN", "H2_NT", "GANG", "TOXIN", "FIN", "TENT"};
+        const CflKnockout kos[14] = {KO_CTRNN, KO_REC, KO_EYE, KO_SHELL, KO_PROP, KO_BIO, KO_PRED, KO_SMALL_CH, KO_H2_FUNC, KO_H2_NET, KO_GANGLION, KO_TOXIN, KO_FIN, KO_TENTACLE};
+        for (int k = 0; k < 14; k++) {
             for (int i = 0; i < n_snap_end; i++) ko_buf[i] = apply_knockout(snap_end[i], kos[k]);
             double s_ko = run_competition_mean(&kp, snap_end, n_snap_end, n_seed, ko_buf, n_snap_end, n_seed, 2000, 2, seed + 9301u + (unsigned)k * 37u);
             printf("    KO_%-5s: s=%+.3f\n", ko_names[k], s_ko);
@@ -3143,9 +3452,9 @@ int main(int argc, char **argv) {
         double s_end0 = run_competition_mean(&kp, snap_end, n_snap, n_seed, &g0, 1, n_seed, sim_steps, 2, seed + 9101u);
         printf("    SELF=%+.3f | end_vs_0=%+.3f\n", s_self, s_end0);
         fflush(stdout);
-        const char *ko_names[13] = {"CTRNN", "REC", "EYE", "SHELL", "PROP", "BIO", "PRED", "SM_CH", "H2_FN", "H2_NT", "GANG", "TOXIN", "FIN"};
-        const CflKnockout kos[13] = {KO_CTRNN, KO_REC, KO_EYE, KO_SHELL, KO_PROP, KO_BIO, KO_PRED, KO_SMALL_CH, KO_H2_FUNC, KO_H2_NET, KO_GANGLION, KO_TOXIN, KO_FIN};
-        for (int k = 0; k < 13; k++) {
+        const char *ko_names[14] = {"CTRNN", "REC", "EYE", "SHELL", "PROP", "BIO", "PRED", "SM_CH", "H2_FN", "H2_NT", "GANG", "TOXIN", "FIN", "TENT"};
+        const CflKnockout kos[14] = {KO_CTRNN, KO_REC, KO_EYE, KO_SHELL, KO_PROP, KO_BIO, KO_PRED, KO_SMALL_CH, KO_H2_FUNC, KO_H2_NET, KO_GANGLION, KO_TOXIN, KO_FIN, KO_TENTACLE};
+        for (int k = 0; k < 14; k++) {
             bool any_diff = false;
             for (int i = 0; i < n_snap; i++) {
                 ko_buf[i] = apply_knockout(snap_end[i], kos[k]);

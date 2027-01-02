@@ -21,6 +21,7 @@
     --ganglion: #f472b6;
     --toxin: #a3e635;
     --fin: #22d3ee;
+    --tent: #fb923c;
     --reef: #f59e0b;
     --f0: #34d399;
     --f1: #60a5fa;
@@ -451,12 +452,13 @@
   // uT0: r=Core/2.5, g=Prop/2.5, b=F0, a=B(Reef)
   // uT1: r=Lineage,  g=F1,       b=Shell/2.0, a=Eye/1.5
   // uT2: r=Fdet,     g=Gland/2.0, b=PredGland/2.0, a=BiomeZ [0=Trench, 0.5=Gyre, 1=Shallows]
-  // uT3: r=Ganglion/1.5, g=ORG_TOXIN/1.5, b=ToxinPlume*2, a=ORG_FIN/1.5 (16-ch replays; 0 for 12-ch replays)
+  // uT3: r=Ganglion/1.5, g=ORG_TOXIN/1.5, b=ToxinPlume*2, a=ORG_FIN/1.5 (16-ch replays; 0 for 12-ch)
+  // uT4: r=ORG_TENTACLE/1.5 (20-ch replays; 0 for <=16-ch)
   const fsSrc = `#version 300 es
   precision highp float;
   in vec2 vUv;
   out vec4 fragColor;
-  uniform sampler2D uT0, uT1, uT2, uT3;
+  uniform sampler2D uT0, uT1, uT2, uT3, uT4;
   uniform vec2 uPan;
   uniform float uZoom, uTexN;
   uniform int uLens, uSmooth, uShowEnv, uCrisp;
@@ -528,7 +530,8 @@
     vec4 b = sampleTex(uT1, fract(uv));
     vec4 c = sampleTex(uT2, fract(uv));
     vec4 d = sampleTex(uT3, fract(uv));
-    return a.r + a.g + b.b + b.a + c.g + d.r + d.g + d.a;
+    vec4 e = sampleTex(uT4, fract(uv));
+    return a.r + a.g + b.b + b.a + c.g + d.r + d.g + d.a + e.r;
   }
 
   void main() {
@@ -537,6 +540,7 @@
     vec4 t1 = sampleTex(uT1, uv);
     vec4 t2 = sampleTex(uT2, uv);
     vec4 t3 = sampleTex(uT3, uv);
+    vec4 t4 = sampleTex(uT4, uv);
 
     float core     = t0.r;
     float prop     = t0.g;
@@ -554,8 +558,9 @@
     float toxin    = t3.g;
     float plume    = t3.b;
     float fin      = t3.a;
+    float tent     = t4.r;
 
-    float bodyM = core + prop + shell + eye + gland + ganglion + toxin + fin;
+    float bodyM = core + prop + shell + eye + gland + ganglion + toxin + fin + tent;
     vec3 col = vec3(0.015, 0.025, 0.042);
 
     if (uLens == 0) {
@@ -591,7 +596,8 @@
         float wGn = pow(max(0.0, ganglion * 1.90), 1.45);
         float wTx = pow(max(0.0, toxin * 1.90), 1.45);
         float wFn = pow(max(0.0, fin * 1.85), 1.45);
-        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + wFn + 1e-5;
+        float wTn = pow(max(0.0, tent * 1.90), 1.45);
+        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + wFn + wTn + 1e-5;
 
         vec3 baseHue = (
           vec3(0.08, 0.85, 0.64) * wC  +   // Core: emerald-teal
@@ -602,7 +608,8 @@
           vec3(1.00, 1.00, 1.00) * wE  +   // EyeSpot: bright white photoreceptor
           vec3(0.96, 0.45, 0.71) * wGn +   // Ganglion: soft rose-pink brain tissue
           vec3(0.64, 0.90, 0.21) * wTx +   // Toxin: vivid chartreuse-lime venom gland
-          vec3(0.13, 0.83, 0.93) * wFn     // Fin: cyan-ice hydrofoil / keel
+          vec3(0.13, 0.83, 0.93) * wFn +   // Fin: cyan-ice hydrofoil / keel
+          vec3(0.98, 0.57, 0.24) * wTn     // Tentacle: coral-orange grappling arm
         ) / wSum;
 
         float fill   = smoothstep(0.045, 0.115, bodyM);
@@ -631,7 +638,8 @@
         float wGn = pow(max(0.0, ganglion * 1.90), 1.35);
         float wTx = pow(max(0.0, toxin * 1.90), 1.35);
         float wFn = pow(max(0.0, fin * 1.85), 1.35);
-        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + wFn + 1e-5;
+        float wTn = pow(max(0.0, tent * 1.90), 1.35);
+        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + wFn + wTn + 1e-5;
         vec3 domHue = (
           vec3(0.08, 0.85, 0.64) * wC  +   // Core: emerald-teal
           vec3(0.17, 0.51, 1.00) * wP  +   // Propulsor: electric blue
@@ -641,10 +649,11 @@
           vec3(1.00, 1.00, 1.00) * wE  +   // EyeSpot: bright white photoreceptor
           vec3(0.96, 0.45, 0.71) * wGn +   // Ganglion: soft rose-pink brain tissue
           vec3(0.64, 0.90, 0.21) * wTx +   // Toxin: vivid chartreuse-lime venom gland
-          vec3(0.13, 0.83, 0.93) * wFn     // Fin: cyan-ice hydrofoil / keel
+          vec3(0.13, 0.83, 0.93) * wFn +   // Fin: cyan-ice hydrofoil / keel
+          vec3(0.98, 0.57, 0.24) * wTn     // Tentacle: coral-orange grappling arm
         ) / wSum;
         // Subtle internal compartment boundary accent where two organs meet (zero harsh plastic rim!)
-        float maxW = max(max(max(wC, wP), max(wS, wG)), max(max(wPr, wE), max(max(wGn, wTx), wFn)));
+        float maxW = max(max(max(wC, wP), max(wS, wG)), max(max(wPr, wE), max(max(wGn, wTx), max(wFn, wTn))));
         float seam = clamp((wSum - maxW) / (maxW + 0.04), 0.0, 1.0) * smoothstep(0.06, 0.22, bodyM);
         float lum = pow(clamp(bodyM * 1.10, 0.0, 1.0), 0.72);
         vec3 orgCol = domHue * (0.28 + 0.88 * lum);
@@ -723,7 +732,7 @@
     gl.enableVertexAttribArray(aPos);
     gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
 
-    const texes = [0, 1, 2, 3].map(u => {
+    const texes = [0, 1, 2, 3, 4].map(u => {
       const t = gl.createTexture();
       gl.activeTexture(gl.TEXTURE0 + u);
       gl.bindTexture(gl.TEXTURE_2D, t);
@@ -736,10 +745,14 @@
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, texes[3]);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, texes[4]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
     gl.uniform1i(gl.getUniformLocation(prog, 'uT0'), 0);
     gl.uniform1i(gl.getUniformLocation(prog, 'uT1'), 1);
     gl.uniform1i(gl.getUniformLocation(prog, 'uT2'), 2);
     gl.uniform1i(gl.getUniformLocation(prog, 'uT3'), 3);
+    gl.uniform1i(gl.getUniformLocation(prog, 'uT4'), 4);
     return {
       gl, prog, texes,
       uPan: gl.getUniformLocation(prog, 'uPan'),
@@ -1051,6 +1064,7 @@
     if (flg & 32) tags.push('Gng');
     if (flg & 64) tags.push('Tox');
     if (flg & 128) tags.push('Fin');
+    if (flg & 256) tags.push('Tent');
     return `<b>#${id}</b> · Gen ${gen} · C=${C} H=${H} · M=${Number(m).toFixed(0)} · [${tags.join('+') || 'Core'}] @ (${Number(wx).toFixed(0)},${Number(wy).toFixed(0)})`;
   }
 
@@ -1109,12 +1123,13 @@
 
     const toxHtml = f.tox_pct != null ? ` <span style="color:var(--toxin)">Tx ${Math.round(f.tox_pct)}%</span>` : '';
     const finHtml = f.fin_pct != null ? ` <span style="color:var(--fin)">Fn ${Math.round(f.fin_pct)}%</span>` : '';
+    const tentHtml = f.tent_pct != null ? ` <span style="color:var(--tent)">Tn ${Math.round(f.tent_pct)}%</span>` : '';
     document.getElementById(ids.ch0).innerHTML =
       `<span style="color:var(--prop)">P ${Math.round(f.prop_pct ?? 0)}%</span> ` +
       `<span style="color:var(--shell)">S ${Math.round(f.shell_pct ?? 0)}%</span> ` +
       `<span style="color:var(--eye)">E ${Math.round(f.eye_pct ?? 0)}%</span> ` +
       `<span style="color:var(--gland)">G ${Math.round(f.gland_pct ?? 0)}%</span> ` +
-      `<span style="color:#fff">B ${Math.round(f.brn_pct ?? 0)}%</span>` + toxHtml + finHtml;
+      `<span style="color:#fff">B ${Math.round(f.brn_pct ?? 0)}%</span>` + toxHtml + finHtml + tentHtml;
     const shapeHtml = (f.mean_aspect != null && f.mean_asym != null)
       ? ` · Asp ${f.mean_aspect.toFixed(2)} Asy ${f.mean_asym.toFixed(2)}` : '';
     document.getElementById(ids.ch1).innerHTML =
@@ -1133,6 +1148,7 @@
       { color: '#a78bfa', get: x => x.gland_pct },
       { color: '#a3e635', get: x => x.tox_pct },
       { color: '#22d3ee', get: x => x.fin_pct },
+      { color: '#fb923c', get: x => x.tent_pct },
       { color: '#e2e8f0', get: x => x.brn_pct, dashed: true },
     ], 0, 100);
     drawChart(pane, pane.chartIds.complex, [
@@ -1212,6 +1228,13 @@
     gl.bindTexture(gl.TEXTURE_2D, texes[3]);
     if (fr.planes.length > 3) {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, fr.planes[3]);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    }
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, texes[4]);
+    if (fr.planes.length > 4) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, fr.planes[4]);
     } else {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
     }

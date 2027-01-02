@@ -53,6 +53,8 @@ struct CflMetalCfg {
     float kappa_yaw;
     float k_form;
     uint enable_fin;
+    uint enable_tentacle;
+    float kappa_tent_ext;
 };
 
 struct CflMetalKernelSpec {
@@ -163,6 +165,11 @@ struct CflMetalOrgMeta {
     float form_ex;
     float mu_hydro;
     float fin_eff;
+    float nn_out6;
+    float m_tent_tot;
+    float grapple_dx;
+    float grapple_dy;
+    float anchor_damp;
 };
 
 struct CflMetalConvItem {
@@ -519,6 +526,7 @@ kernel void k_stepA_dust_and_mass(
     threadgroup float2 s_cor[256];
     threadgroup float2 s_gang[256];
     threadgroup float2 s_fin[256];
+    threadgroup float2 s_tent[256];
     threadgroup uint s_minx[256], s_maxx[256], s_miny[256], s_maxy[256];
 
     device CflMetalOrgMeta &m = metas[slot];
@@ -536,6 +544,7 @@ kernel void k_stepA_dust_and_mass(
     float2 acc_cor = float2(0.0f);
     float2 acc_gang = float2(0.0f);
     float2 acc_fin  = float2(0.0f);
+    float2 acc_tent = float2(0.0f);
     uint lminx = T, lmaxx = 0u, lminy = T, lmaxy = 0u;
 
     bool any_sh_ch = false;
@@ -547,7 +556,7 @@ kernel void k_stepA_dust_and_mass(
         if (!m.organ_expressed[c]) continue;
         if (m.organ_type[c] == 2u) any_sh_ch = true;
         if (m.organ_type[c] == 4u && m.gland_rx[c] == 5) any_rf_ch = true;
-        if (m.organ_type[c] == 5u || m.organ_type[c] == 6u || m.organ_type[c] == 7u) any_soft_ch = true;
+        if (m.organ_type[c] == 5u || m.organ_type[c] == 6u || m.organ_type[c] == 7u || m.organ_type[c] == 8u) any_soft_ch = true;
         if (m.organ_type[c] == 7u) any_fin_ch = true;
         if (m.organ_type[c] == 3u || m.organ_type[c] == 5u) any_sens_ch = true;
     }
@@ -579,6 +588,7 @@ kernel void k_stepA_dust_and_mass(
                 else if (tp == 5u) { msoft_disc += 0.85f * a; acc_gang = neumaier_add(acc_gang, a); }
                 else if (tp == 6u) { msoft_disc += 0.65f * a; }
                 else if (tp == 7u) { msoft_disc += 0.65f * a; acc_fin = neumaier_add(acc_fin, a); }
+                else if (tp == 8u) { msoft_disc += 0.65f * a; acc_tent = neumaier_add(acc_tent, a); }
                 else if (tp == 4u && m.gland_rx[c] == 4) acc_prd = neumaier_add(acc_prd, a);
                 else if (tp == 4u && m.gland_rx[c] == 5) acc_rf  = neumaier_add(acc_rf, a);
             }
@@ -610,6 +620,7 @@ kernel void k_stepA_dust_and_mass(
     s_cor[tid] = acc_cor;
     s_gang[tid] = acc_gang;
     s_fin[tid]  = acc_fin;
+    s_tent[tid] = acc_tent;
     s_minx[tid] = lminx; s_maxx[tid] = lmaxx;
     s_miny[tid] = lminy; s_maxy[tid] = lmaxy;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -626,6 +637,7 @@ kernel void k_stepA_dust_and_mass(
             s_cor[tid] = neumaier_combine(s_cor[tid], s_cor[tid + s]);
             s_gang[tid] = neumaier_combine(s_gang[tid], s_gang[tid + s]);
             s_fin[tid]  = neumaier_combine(s_fin[tid],  s_fin[tid + s]);
+            s_tent[tid] = neumaier_combine(s_tent[tid], s_tent[tid + s]);
             s_minx[tid] = min(s_minx[tid], s_minx[tid + s]);
             s_maxx[tid] = max(s_maxx[tid], s_maxx[tid + s]);
             s_miny[tid] = min(s_miny[tid], s_miny[tid + s]);
@@ -648,6 +660,7 @@ kernel void k_stepA_dust_and_mass(
         float m_core_tot = s_cor[0].x + s_cor[0].y;
         float m_gang_tot = s_gang[0].x + s_gang[0].y;
         float m_fin_tot  = s_fin[0].x  + s_fin[0].y;
+        float m_tent_tot = s_tent[0].x + s_tent[0].y;
         float dS_val = s_dS[0].x + s_dS[0].y;
 
         m.m_loc_tot = m_loc_tot;
@@ -656,14 +669,19 @@ kernel void k_stepA_dust_and_mass(
         m.m_shell_tot = m_shell_tot;
         m.m_pred_gl_tot = m_pred_gl_tot;
         m.m_gang_tot = m_gang_tot;
+        m.m_tent_tot = m_tent_tot;
         m.has_m2_phi = 0u;
         m.m2_phi = 0.0f;
         m.dS_org += dS_val;
 
         float u_bite_drag = clamp(0.50f + 0.50f * m.nn_out2, 0.0f, 1.0f);
         float sh_mult = max(cfg.shell_drag_mult, 1.0f);
-        float fin_drag_w = (cfg.enable_fin != 0u) ? 0.35f : 1.0f;
-        float m_pas_drag = (m_pas_tot - m_shell_tot - m_fin_tot) + sh_mult * m_shell_tot + fin_drag_w * m_fin_tot;
+        float fin_drag_w = (cfg.enable_fin != 0u) ? 0.12f : 1.0f;
+        float u_tent_c = (cfg.enable_tentacle != 0u) ? clamp(m.nn_out6, -1.0f, 1.0f) : 0.0f;
+        float tent_drag_w = (cfg.enable_tentacle != 0u)
+            ? ((u_tent_c >= 0.0f) ? (0.85f + 1.35f * u_tent_c) : (0.85f + 0.55f * u_tent_c)) : 1.0f;
+        float m_pas_drag = (m_pas_tot - m_shell_tot - m_fin_tot - m_tent_tot)
+                         + sh_mult * m_shell_tot + fin_drag_w * m_fin_tot + tent_drag_w * m_tent_tot;
         float u_jaw_ex = max(0.0f, u_bite_drag - 0.50f);
         float m_tot = m_loc_tot + m_pas_tot;
         float jaw_drag = (0.06f * u_bite_drag + 0.35f * u_jaw_ex) * (m_pred_gl_tot / (m_tot + 1e-6f));
@@ -730,9 +748,13 @@ kernel void k_apply_m2_asym(
 
     float hs_m2 = (cfg.hd_scale > 0.5f) ? cfg.hd_scale : 1.0f;
     float hs2_m2 = hs_m2 * hs_m2;
-    if (!cfg.enable_pde_mitosis || m.has_expressed_prop ||
-        m.age < (int)cfg.T_mat || m.bud_cooldown != 0 ||
-        m.m_loc_tot <= 140.0f * hs2_m2 || cfg.mitosis_asym_eps <= 0.0f) {
+    float R_cap_scl = max(8.0f, clamp(m.R, 7.0f, 15.0f)) / 8.0f;
+    float m_cap_R = 135.0f * (R_cap_scl * R_cap_scl) * hs2_m2;
+    bool cd_ok = (m.age >= (int)cfg.T_mat && m.bud_cooldown == 0);
+    float m_tot_m2 = m.m_loc_tot + m.m_pas_tot;
+    bool stat_m2 = (!m.has_expressed_prop && cd_ok && m.m_loc_tot > 140.0f * hs2_m2);
+    bool swim_m2 = (m.has_expressed_prop && (cd_ok || m_tot_m2 > 1.45f * m_cap_R) && m_tot_m2 > 1.25f * m_cap_R);
+    if (!cfg.enable_pde_mitosis || !(stat_m2 || swim_m2) || cfg.mitosis_asym_eps <= 0.0f) {
         if (tid == 0) {
             m.has_m2_phi = 0u;
             m.m2_phi = 0.0f;
@@ -1602,7 +1624,7 @@ kernel void k_frot_com_and_compute(
                     float m_base = max(0.0f, m_hull - msh - mfin);
                     float wd_lat  = m_base + sh_m * msh + 2.20f * mfin;
                     float wd_par  = m_base + sh_m * msh + 1.00f * mfin;
-                    float wd_perp = m_base + sh_m * msh + 0.35f * mfin;
+                    float wd_perp = m_base + sh_m * msh + 0.15f * mfin;
                     float dx = (float)(idx % T) - cx;
                     float dy = (float)(idx / T) - cy;
                     float rp = dx * hx + dy * hy;
@@ -1671,7 +1693,8 @@ kernel void k_frot_com_and_compute(
                     }
                     if (fin_eff > 1e-6f) {
                         float sym_f = max(0.0f, 1.0f - fabs(ell_yaw));
-                        mu_pas_eff = min(1.0f, mu_pas_eff * (1.0f + 0.25f * fin_eff * sym_f));
+                        mu_pas_eff = min(1.0f,  mu_pas_eff * (1.0f + 0.35f * fin_eff * sym_f));
+                        mu_hydro   = min(1.42f, mu_hydro   * (1.0f + 0.68f * fin_eff * sym_f));
                     }
                 }
             }
@@ -1684,7 +1707,14 @@ kernel void k_frot_com_and_compute(
         m.mu_pas = mu_pas_eff;
     }
     float u_rot = u_turn * (1.0f + 0.65f * fin_eff) + u_yaw;
-    if (m.has_expressed_prop && fabs(u_rot) > 1e-5f && lm > 1e-9f) {
+    bool do_rot = (m.has_expressed_prop && fabs(u_rot) > 1e-5f && lm > 1e-9f);
+    float R_cap_scl = max(8.0f, clamp(m.R, 7.0f, 15.0f)) / 8.0f;
+    float m_cap_R = 135.0f * (R_cap_scl * R_cap_scl) * hs2_m2;
+    float m_ext_trig  = m.has_expressed_prop ? (1.35f * m_cap_R) : (185.0f * hs2_m2);
+    float m_check_ext = m.has_expressed_prop ? (m.m_loc_tot + m.m_pas_tot) : m.m_loc_tot;
+    bool do_ext = (m.has_m2_phi != 0u && m_check_ext > m_ext_trig);
+    float off_rx = 0.0f, off_ry = 0.0f;
+    if (do_rot) {
         float prop_ratio = m.m_prop_tot / (m.m_loc_tot + 1e-6f);
         float gain = cfg.kappa_turn * u_rot * prop_ratio * mu_pas_eff;
         float max_frot = cfg.max_rot_disp / cfg.dt;
@@ -1716,15 +1746,14 @@ kernel void k_frot_com_and_compute(
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
-        if (tid == 0) {
-            m.has_rot = 1u;
-            m.loc_cx = cx;
-            m.loc_cy = cy;
-            m.frot_off_x = (s_lx[0].x + s_lx[0].y) / lm;
-            m.frot_off_y = (s_ly[0].x + s_ly[0].y) / lm;
-        }
-    } else if (m.has_m2_phi != 0u && m.m_loc_tot > 185.0f * hs2_m2) {
-        float ext_amp = 0.25f * clamp(((m.m_loc_tot / hs2_m2) - 185.0f) / 50.0f, 0.0f, 1.0f);
+        off_rx = (s_lx[0].x + s_lx[0].y) / lm;
+        off_ry = (s_ly[0].x + s_ly[0].y) / lm;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float off_ex = 0.0f, off_ey = 0.0f;
+    if (do_ext) {
+        float ramp_den = m.has_expressed_prop ? (50.0f * (R_cap_scl * R_cap_scl) * hs2_m2) : (50.0f * hs2_m2);
+        float ext_amp = (m.has_expressed_prop ? 0.35f : 0.25f) * clamp((m_check_ext - m_ext_trig) / ramp_den, 0.0f, 1.0f);
         float cphi = cos(m.m2_phi), sphi = sin(m.m2_phi);
         float ctx = m.core_com_tx, cty = m.core_com_ty;
         float max_fext = 0.6f * cfg.max_rot_disp / cfg.dt;
@@ -1732,7 +1761,7 @@ kernel void k_frot_com_and_compute(
         for (uint idx = tid; idx < ttot; idx += tg_size) {
             float ml = ML[idx];
             if (ml <= 0.0f) {
-                frot[idx] = float2(0.0f);
+                if (!do_rot) frot[idx] = float2(0.0f);
                 continue;
             }
             float dx = torus_delta_f((float)(idx % T), ctx, (float)T);
@@ -1746,7 +1775,8 @@ kernel void k_frot_com_and_compute(
                 float sc = max_fext / fn;
                 fx *= sc; fy *= sc;
             }
-            frot[idx] = float2(fx, fy);
+            if (do_rot) frot[idx] += float2(fx, fy);
+            else        frot[idx]  = float2(fx, fy);
             afx = neumaier_add(afx, ml * fx);
             afy = neumaier_add(afy, ml * fy);
             alm = neumaier_add(alm, ml);
@@ -1761,19 +1791,21 @@ kernel void k_frot_com_and_compute(
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
-        if (tid == 0) {
-            float lm = s_lm[0].x + s_lm[0].y;
-            m.has_rot = 1u;
-            if (lm > 1e-9f) {
-                m.frot_off_x = (s_lx[0].x + s_lx[0].y) / lm;
-                m.frot_off_y = (s_ly[0].x + s_ly[0].y) / lm;
-            } else {
-                m.frot_off_x = 0.0f;
-                m.frot_off_y = 0.0f;
-            }
+        float lm_e = s_lm[0].x + s_lm[0].y;
+        if (lm_e > 1e-9f) {
+            off_ex = (s_lx[0].x + s_lx[0].y) / lm_e;
+            off_ey = (s_ly[0].x + s_ly[0].y) / lm_e;
         }
-    } else {
-        if (tid == 0) m.has_rot = 0u;
+    }
+    if (tid == 0) {
+        if (do_rot || do_ext) {
+            m.has_rot = 1u;
+            if (do_rot) { m.loc_cx = cx; m.loc_cy = cy; }
+            m.frot_off_x = off_rx + off_ex;
+            m.frot_off_y = off_ry + off_ey;
+        } else {
+            m.has_rot = 0u;
+        }
     }
 }
 
@@ -1885,8 +1917,11 @@ kernel void k_flow_disp_core(
             float sc = max_disp / sqrt(d2_swim);
             dx_swim_rel *= sc; dy_swim_rel *= sc;
         }
-        float dx = dx_swim_rel + dt_vc.x + dt * cfg.u_bg_scale * w_u_bg_x[wi];
-        float dy = dy_swim_rel + dt_vc.y + dt * cfg.u_bg_scale * w_u_bg_y[wi];
+        float anch = (cfg.enable_tentacle != 0u && m.anchor_damp > 0.0f && m.anchor_damp <= 1.0f) ? m.anchor_damp : 1.0f;
+        float gdx = (cfg.enable_tentacle != 0u) ? m.grapple_dx : 0.0f;
+        float gdy = (cfg.enable_tentacle != 0u) ? m.grapple_dy : 0.0f;
+        float dx = dx_swim_rel + dt_vc.x + gdx + dt * cfg.u_bg_scale * anch * w_u_bg_x[wi];
+        float dy = dy_swim_rel + dt_vc.y + gdy + dt * cfg.u_bg_scale * anch * w_u_bg_y[wi];
         float d2_tot = dx * dx + dy * dy;
         float hard_cap = 1.90f;
         if (d2_tot > hard_cap * hard_cap) {
@@ -1923,10 +1958,14 @@ kernel void k_flow_disp_core(
         float vy_com = m.d_core_rel_y / dt;
         float v2_com = vx_com * vx_com + vy_com * vy_com;
         m.last_swim_fwd = (m.has_heading != 0u) ? (vx_com * m.heading_x + vy_com * m.heading_y) : 0.0f;
-        float cd_drag = 1.0f + 0.5f * m.shell_frac + 0.45f * m.form_ex + 2.5f * m.ell_yaw * m.ell_yaw;
+        float fin_sym_red = (m.has_expressed_prop && m.fin_eff > 1e-6f) ? (1.0f - 0.30f * m.fin_eff * max(0.0f, 1.0f - fabs(m.ell_yaw))) : 1.0f;
+        float cd_drag = (1.0f + 0.5f * m.shell_frac + 0.45f * m.form_ex + 2.5f * m.ell_yaw * m.ell_yaw) * fin_sym_red;
         float u_turn = m.has_expressed_prop ? m.nn_out1 : 0.0f;
         float rot_rate = m.has_rot ? (0.008f * u_turn * u_turn * (m.m_prop_tot / (m.m_loc_tot + 1e-6f))) : 0.0f;
-        float work_frac = clamp((cfg.mu_move * cd_drag * v2_com + rot_rate) * dt, 0.0f, 0.25f);
+        float u_tc = (cfg.enable_tentacle != 0u) ? clamp(m.nn_out6, -1.0f, 1.0f) : 0.0f;
+        float tent_ext_rate = (cfg.enable_tentacle != 0u && u_tc > 0.05f && m.m_tent_tot > 1e-6f)
+            ? (0.004f * u_tc * u_tc * (m.m_tent_tot / (m.m_loc_tot + m.m_pas_tot + 1e-6f))) : 0.0f;
+        float work_frac = clamp((cfg.mu_move * cd_drag * v2_com + rot_rate + tent_ext_rate) * dt, 0.0f, 0.25f);
         m.work_keep = 1.0f - work_frac;
     }
 }
@@ -2012,6 +2051,33 @@ kernel void k_flow_disp_other(
         fx += (fr.x - m.frot_off_x);
         fy += (fr.y - m.frot_off_y);
     }
+    if (m.organ_type[c] == 8u && cfg.enable_tentacle != 0u && cfg.kappa_tent_ext > 0.0f) {
+        float u_tc = clamp(m.nn_out6, -1.0f, 1.0f);
+        if (fabs(u_tc) > 0.05f) {
+            float dxt = torus_delta_f((float)x, m.core_com_tx, (float)T);
+            float dyt = torus_delta_f((float)y, m.core_com_ty, (float)T);
+            float rt  = sqrt(dxt * dxt + dyt * dyt);
+            float R_t = clamp(m.R, 7.0f, 15.0f) * cfg.hd_scale;
+            float k_ext = mob * cfg.kappa_tent_ext * cfg.hd_scale;
+            if (u_tc > 0.0f) {
+                float reach = max(0.0f, 1.0f - rt / (1.85f * R_t));
+                float ux = (rt > 0.5f) ? (dxt / rt) : ((m.has_heading != 0u) ? m.heading_x : 1.0f);
+                float uy = (rt > 0.5f) ? (dyt / rt) : ((m.has_heading != 0u) ? m.heading_y : 0.0f);
+                if (m.has_heading != 0u) {
+                    ux += 0.35f * m.heading_x;
+                    uy += 0.35f * m.heading_y;
+                    float un = sqrt(ux * ux + uy * uy);
+                    if (un > 1e-6f) { ux /= un; uy /= un; }
+                }
+                fx += k_ext * u_tc * reach * ux;
+                fy += k_ext * u_tc * reach * uy;
+            } else if (rt > 0.25f) {
+                float pull_in = min(1.0f, rt / (0.45f * R_t));
+                fx += k_ext * u_tc * pull_in * (dxt / rt);
+                fy += k_ext * u_tc * pull_in * (dyt / rt);
+            }
+        }
+    }
 
     float2 dt_vc = (!cfg.disable_steric && m.has_col_pre != 0u) ? buf_vcol[slot * ttot + idx] : float2(0.0f);
     float dt = cfg.dt, max_disp = cfg.max_disp;
@@ -2022,8 +2088,11 @@ kernel void k_flow_disp_other(
         float sc = max_disp / sqrt(d2_swim);
         dx_swim_rel *= sc; dy_swim_rel *= sc;
     }
-    float dx = dx_swim_rel + dt_vc.x + dt * cfg.u_bg_scale * w_u_bg_x[wi];
-    float dy = dy_swim_rel + dt_vc.y + dt * cfg.u_bg_scale * w_u_bg_y[wi];
+    float anch = (cfg.enable_tentacle != 0u && m.anchor_damp > 0.0f && m.anchor_damp <= 1.0f) ? m.anchor_damp : 1.0f;
+    float gdx = (cfg.enable_tentacle != 0u) ? m.grapple_dx : 0.0f;
+    float gdy = (cfg.enable_tentacle != 0u) ? m.grapple_dy : 0.0f;
+    float dx = dx_swim_rel + dt_vc.x + gdx + dt * cfg.u_bg_scale * anch * w_u_bg_x[wi];
+    float dy = dy_swim_rel + dt_vc.y + gdy + dt * cfg.u_bg_scale * anch * w_u_bg_y[wi];
     float d2_tot = dx * dx + dy * dy;
     float hard_cap = 1.90f;
     if (d2_tot > hard_cap * hard_cap) {
@@ -2146,6 +2215,10 @@ kernel void k_post_reint_work_cap_margin(
     const bool apply_work = (1.0f - work_keep > 1e-9f);
     const float mmax = cfg.max_local_mass;
     const uint margin = 4u;
+    const float hs_fl = (cfg.hd_scale > 0.5f) ? cfg.hd_scale : 1.0f;
+    const bool apply_peri = ((m.m_loc_tot + m.m_pas_tot) > 1.0f);
+    const float r_lim = 2.2f * clamp(m.R, 7.0f, 15.0f) * hs_fl;
+    const float ctx_p = m.core_com_tx, cty_p = m.core_com_ty;
 
     float2 acc_dH = float2(0.0f);
     float2 acc_dS = float2(0.0f);
@@ -2155,6 +2228,17 @@ kernel void k_post_reint_work_cap_margin(
     for (uint idx = tid; idx < ttot; idx += tg_size) {
         uint x = idx % T, y = idx / T;
         bool in_margin = (y < margin || y >= T - margin || x < margin || x >= T - margin);
+        float peri_keep = 1.0f;
+        if (apply_peri) {
+            float dxp = torus_delta_f((float)x, ctx_p, (float)T);
+            float dyp = torus_delta_f((float)y, cty_p, (float)T);
+            float rr = sqrt(dxp * dxp + dyp * dyp);
+            if (rr > r_lim) {
+                float ex = (rr - r_lim) / r_lim;
+                float fl = clamp(0.030f * ex * ex * cfg.dt, 0.0f, 0.15f);
+                if (fl > 1e-7f) peri_keep = 1.0f - fl;
+            }
+        }
 
         float vals[CFL_MAX_CH];
         float m_loc = 0.0f, m_pas = 0.0f;
@@ -2167,6 +2251,11 @@ kernel void k_post_reint_work_cap_margin(
             acc_post = neumaier_add(acc_post, post);
 
             float v = post;
+            if (peri_keep < 1.0f && v > 0.0f) {
+                float nv = v * peri_keep;
+                acc_dH = neumaier_add(acc_dH, v - nv);
+                v = nv;
+            }
             if (apply_work && v > 0.0f) {
                 float nv = v * work_keep;
                 acc_dH = neumaier_add(acc_dH, v - nv);

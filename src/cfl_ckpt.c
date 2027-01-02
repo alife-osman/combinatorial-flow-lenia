@@ -222,7 +222,7 @@ int cfl_ckpt_verify_file(const char *path, int32_t *out_step_count) {
     memcpy(&ver, hdr24 + 8, sizeof(ver));
     memcpy(&max_orgs, hdr24 + 12, sizeof(max_orgs));
     memcpy(&step_count, hdr24 + 20, sizeof(step_count));
-    if (ver < 2u || ver > 8u || max_orgs <= 0 || step_count < 0) {
+    if (ver < 2u || ver > 9u || max_orgs <= 0 || step_count < 0) {
         fclose(fp);
         return 0;
     }

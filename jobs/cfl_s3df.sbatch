@@ -115,7 +115,7 @@ fi
 
 read -r -a SEED_ARR <<< "${SEEDS}"
 N_SEEDS=${#SEED_ARR[@]}
-N_PLANES=4 # 16-channel ALIFE01 v3.0 (Core/Prop/F0/B, Lin/F1/Shell/Eye, Fdet/Gl/Pred/Bz, Ganglion)
+N_PLANES=5 # 20-channel ALIFE01 v3.1 (Core/Prop/F0/B, Lin/F1/Shell/Eye, Fdet/Gl/Pred/Bz, Gang/Tox/Plume/Fin, Tent)
 FRAME_BYTES=$(( 4 + TL_RES * TL_RES * 4 * N_PLANES ))
 FRAMES_EST=$(( (TARGET_STEPS / TL_STRIDE) + 1 ))
 REPLAY_BYTES_EST=$(( N_SEEDS * FRAMES_EST * FRAME_BYTES ))
@@ -128,7 +128,7 @@ CKPT_MB_EST=$(( N_SEEDS * (2 + N_SNAPS_EST) * 32 )) # 2 alternating ckpts + mile
 PROJ_TOTAL_GB=$(( USED_GB + (REPLAY_MB_EST + CKPT_MB_EST + 1023) / 1024 ))
 
 echo "[QUOTA] WekaFS user scratch used=${USED_GB} GB / ${QUOTA_GB} GB limit"
-echo "[BUDGET] ${N_SEEDS} seed(s) x ${FRAMES_EST} frames (${TL_RES}x${TL_RES}, 16-ch) = ~${REPLAY_MB_EST} MB replay + ~${CKPT_MB_EST} MB ckpt (projected total ~${PROJ_TOTAL_GB} GB)"
+echo "[BUDGET] ${N_SEEDS} seed(s) x ${FRAMES_EST} frames (${TL_RES}x${TL_RES}, 20-ch) = ~${REPLAY_MB_EST} MB replay + ~${CKPT_MB_EST} MB ckpt (projected total ~${PROJ_TOTAL_GB} GB)"
 
 if [ "${USED_GB}" -ge "${QUOTA_HARD_GB}" ] && [ "${IGNORE_QUOTA}" != "1" ]; then
     echo "[FATAL] Scratch usage ${USED_GB} GB >= hard stop ${QUOTA_HARD_GB} GB (100 GB WekaFS quota). Archive to /sdf/data/ad/... first." >&2

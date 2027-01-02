@@ -161,7 +161,7 @@ static void draw_text_fit(uint8_t *rgb, int W, int H, int x0, int y0, int max_w,
 // =========================================================================
 typedef struct {
     int N;
-    float *cCore, *cProp, *cShell, *cEye, *cGland, *cPred, *cGang, *cTox, *cFin;
+    float *cCore, *cProp, *cShell, *cEye, *cGland, *cPred, *cGang, *cTox, *cFin, *cTent;
     float *cM, *cLin;
 } FieldBuffers;
 
@@ -178,13 +178,14 @@ static void fb_init(FieldBuffers *fb, int N) {
     fb->cGang  = calloc(tot, sizeof(float));
     fb->cTox   = calloc(tot, sizeof(float));
     fb->cFin   = calloc(tot, sizeof(float));
+    fb->cTent  = calloc(tot, sizeof(float));
     fb->cM     = calloc(tot, sizeof(float));
     fb->cLin   = calloc(tot, sizeof(float));
 }
 
 static void fb_free(FieldBuffers *fb) {
     free(fb->cCore); free(fb->cProp); free(fb->cShell); free(fb->cEye);
-    free(fb->cGland); free(fb->cPred); free(fb->cGang); free(fb->cTox); free(fb->cFin);
+    free(fb->cGland); free(fb->cPred); free(fb->cGang); free(fb->cTox); free(fb->cFin); free(fb->cTent);
     free(fb->cM); free(fb->cLin);
 }
 
@@ -200,6 +201,7 @@ static void fb_scatter(FieldBuffers *fb, const CflWorld *w) {
     memset(fb->cGang,  0, tot * sizeof(float));
     memset(fb->cTox,   0, tot * sizeof(float));
     memset(fb->cFin,   0, tot * sizeof(float));
+    memset(fb->cTent,  0, tot * sizeof(float));
     memset(fb->cM,     0, tot * sizeof(float));
     memset(fb->cLin,   0, tot * sizeof(float));
 
@@ -216,7 +218,8 @@ static void fb_scatter(FieldBuffers *fb, const CflWorld *w) {
                          (tp == ORG_EYESPOT) ? fb->cEye :
                          (tp == ORG_GANGLION) ? fb->cGang :
                          (tp == ORG_TOXIN) ? fb->cTox :
-                         (tp == ORG_FIN) ? fb->cFin : fb->cGland;
+                         (tp == ORG_FIN) ? fb->cFin :
+                         (tp == ORG_TENTACLE) ? fb->cTent : fb->cGland;
             bool is_pred = (tp == ORG_GLAND && o->genome.organs[c].gland_rx == RX_PRED);
             const float *ac = o->A[c];
             int ox = o->ox, oy = o->oy;
@@ -260,7 +263,7 @@ static inline float sample_bicubic(const float *arr, int N, int maskN,
 }
 
 static inline void shade_organ_pixel(float core, float prop, float shell, float eye,
-                                     float gland, float pred, float gang, float tox, float fin,
+                                     float gland, float pred, float gang, float tox, float fin, float tent,
                                      float f0, float f1, float fdet, float reef,
                                      float plume, float bioZ, int show_env,
                                      uint8_t out_rgb[3]) {
@@ -294,7 +297,7 @@ static inline void shade_organ_pixel(float core, float prop, float shell, float 
         b += (0.14f - b) * pVis;
     }
 
-    float bodyM = core + prop + shell + eye + gland + gang + tox + fin;
+    float bodyM = core + prop + shell + eye + gland + gang + tox + fin + tent;
     if (bodyM > 0.004f) {
         float nonPredGl = gland - pred; if (nonPredGl < 0.0f) nonPredGl = 0.0f;
         float wC  = powf(fmaxf(0.0f, core      * 1.15f), 1.35f);
@@ -306,13 +309,14 @@ static inline void shade_organ_pixel(float core, float prop, float shell, float 
         float wGn = powf(fmaxf(0.0f, gang      * 1.90f), 1.35f);
         float wTx = powf(fmaxf(0.0f, tox       * 1.90f), 1.35f);
         float wFn = powf(fmaxf(0.0f, fin       * 1.85f), 1.35f);
-        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + wFn + 1e-5f;
+        float wTn = powf(fmaxf(0.0f, tent      * 1.90f), 1.35f);
+        float wSum = wC + wP + wS + wG + wPr + wE + wGn + wTx + wFn + wTn + 1e-5f;
 
-        float hr = (0.08f*wC + 0.17f*wP + 1.00f*wS + 0.55f*wG + 1.00f*wPr + 1.00f*wE + 0.96f*wGn + 0.64f*wTx + 0.13f*wFn) / wSum;
-        float hg = (0.85f*wC + 0.51f*wP + 0.72f*wS + 0.30f*wG + 0.14f*wPr + 1.00f*wE + 0.45f*wGn + 0.90f*wTx + 0.83f*wFn) / wSum;
-        float hb = (0.64f*wC + 1.00f*wP + 0.11f*wS + 1.00f*wG + 0.21f*wPr + 1.00f*wE + 0.71f*wGn + 0.21f*wTx + 0.93f*wFn) / wSum;
+        float hr = (0.08f*wC + 0.17f*wP + 1.00f*wS + 0.55f*wG + 1.00f*wPr + 1.00f*wE + 0.96f*wGn + 0.64f*wTx + 0.13f*wFn + 0.98f*wTn) / wSum;
+        float hg = (0.85f*wC + 0.51f*wP + 0.72f*wS + 0.30f*wG + 0.14f*wPr + 1.00f*wE + 0.45f*wGn + 0.90f*wTx + 0.83f*wFn + 0.57f*wTn) / wSum;
+        float hb = (0.64f*wC + 1.00f*wP + 0.11f*wS + 1.00f*wG + 0.21f*wPr + 1.00f*wE + 0.71f*wGn + 0.21f*wTx + 0.93f*wFn + 0.24f*wTn) / wSum;
 
-        float maxW = fmaxf(fmaxf(fmaxf(wC, wP), fmaxf(wS, wG)), fmaxf(fmaxf(wPr, wE), fmaxf(fmaxf(wGn, wTx), wFn)));
+        float maxW = fmaxf(fmaxf(fmaxf(wC, wP), fmaxf(wS, wG)), fmaxf(fmaxf(wPr, wE), fmaxf(fmaxf(wGn, wTx), fmaxf(wFn, wTn))));
         float seam = clamp01((wSum - maxW) / (maxW + 0.04f)) * smoothstepf(0.06f, 0.22f, bodyM);
         float lum  = powf(clamp01(bodyM * 1.10f), 0.72f);
         float mul  = (0.28f + 0.88f * lum) * (1.0f - 0.18f * seam);
@@ -370,6 +374,7 @@ static void *render_slice_worker(void *arg) {
             float gang  = clamp01(sample_bicubic(fb->cGang,  N, maskN, ix, iy, wx, wy) / 1.5f);
             float tox   = clamp01(sample_bicubic(fb->cTox,   N, maskN, ix, iy, wx, wy) / 1.5f);
             float fin   = clamp01(sample_bicubic(fb->cFin,   N, maskN, ix, iy, wx, wy) / 1.5f);
+            float tent  = clamp01(sample_bicubic(fb->cTent,  N, maskN, ix, iy, wx, wy) / 1.5f);
             float f0    = clamp01(sample_bicubic(w->F0,      N, maskN, ix, iy, wx, wy));
             float f1    = clamp01(sample_bicubic(w->F1,      N, maskN, ix, iy, wx, wy));
             float fdet  = clamp01(sample_bicubic(w->Fdet,    N, maskN, ix, iy, wx, wy));
@@ -379,7 +384,7 @@ static void *render_slice_worker(void *arg) {
             float tr_w  = sample_bicubic(w->w_trench,   N, maskN, ix, iy, wx, wy);
             float bioZ  = clamp01(0.5f + 0.5f * (sh_w - tr_w));
 
-            shade_organ_pixel(core, prop, shell, eye, gland, pred, gang, tox, fin,
+            shade_organ_pixel(core, prop, shell, eye, gland, pred, gang, tox, fin, tent,
                               f0, f1, fdet, reef, plume, bioZ, t->show_env, row_out + px * 3);
         }
     }
@@ -500,7 +505,7 @@ static const CflOrg *update_tracked_cam(const CflWorld *w, TrackedCam *tc, float
 
 static void describe_org_badge(const CflOrg *o, const char *role, char *buf, size_t cap) {
     if (!o) { snprintf(buf, cap, "%s | (NONE)", role); return; }
-    bool hp=false, hs=false, he=false, hgn=false, htx=false, hfn=false, hpr=false, hrf=false, hgl=false;
+    bool hp=false, hs=false, he=false, hgn=false, htx=false, hfn=false, htn=false, hpr=false, hrf=false, hgl=false;
     for (int c = 1; c < o->genome.n_ch; c++) {
         if (!o->organ_expressed[c]) continue;
         CflOrganType tp = o->genome.organs[c].type;
@@ -510,6 +515,7 @@ static void describe_org_badge(const CflOrg *o, const char *role, char *buf, siz
         else if (tp == ORG_GANGLION) hgn = true;
         else if (tp == ORG_TOXIN) htx = true;
         else if (tp == ORG_FIN) hfn = true;
+        else if (tp == ORG_TENTACLE) htn = true;
         else if (tp == ORG_GLAND) {
             hgl = true;
             if (o->genome.organs[c].gland_rx == RX_PRED) hpr = true;
@@ -523,6 +529,7 @@ static void describe_org_badge(const CflOrg *o, const char *role, char *buf, siz
     if (hgn) strncat(tags, "+GN", sizeof(tags) - strlen(tags) - 1);
     if (htx) strncat(tags, "+TX", sizeof(tags) - strlen(tags) - 1);
     if (hfn) strncat(tags, "+FN", sizeof(tags) - strlen(tags) - 1);
+    if (htn) strncat(tags, "+TN", sizeof(tags) - strlen(tags) - 1);
     if (hpr) strncat(tags, "+PR", sizeof(tags) - strlen(tags) - 1);
     else if (hrf) strncat(tags, "+RF", sizeof(tags) - strlen(tags) - 1);
     else if (hgl) strncat(tags, "+GL", sizeof(tags) - strlen(tags) - 1);

@@ -32,8 +32,8 @@ extern "C" {
 #define CFL_MAX_CH       12    // ch 0 = Core, ch 1..11 = ecologically regulated modular organs
 #define CFL_MAX_H        8     // expandable CTRNN hidden neurons
 #define CFL_BASE_H       2     // baseline recurrent core (zero W_dir bypass; extra H > 2 taxed)
-#define CFL_N_IN         18    // 0..8 Core/proprioceptive, 9..13 EyeSpot, 14=F1, 15=Fdet, 16=local T_nk, 17=Eye T_fwd
-#define CFL_N_OUT        6     // 0=Thrust, 1=Turn, 2=Bite, 3=Reef, 4=Bud, 5=Toxin/Ink u_tox
+#define CFL_N_IN         19    // 0..8 Core/proprioceptive, 9..13 EyeSpot, 14=F1, 15=Fdet, 16=local T_nk, 17=Eye T_fwd, 18=tent_touch
+#define CFL_N_OUT        7     // 0=Thrust, 1=Turn, 2=Bite, 3=Reef, 4=Bud, 5=Toxin/Ink u_tox, 6=Tentacle u_tent
 #define CFL_N_GLAND_RX   6     // 0:F0->F1, 1:F1->Fdet, 2:F0->Fdet, 3:Fdet->H, 4:Pred, 5:Reef
 #define CFL_MAX_WISPS    144
 
@@ -53,9 +53,10 @@ typedef enum {
     ORG_GLAND     = 4,
     ORG_GANGLION  = 5,
     ORG_TOXIN     = 6,
-    ORG_FIN       = 7
+    ORG_FIN       = 7,
+    ORG_TENTACLE  = 8
 } CflOrganType;
-#define CFL_N_ORG_TYPES 8
+#define CFL_N_ORG_TYPES 9
 
 typedef enum {
     SHOCK_NONE   = 0,
@@ -200,6 +201,11 @@ typedef struct {
     int   starve_steps;
     int   bud_cooldown;
     int   detach_steps;                     // Steps with persistent non-core detached fragment
+
+    // v3.1b ORG_TENTACLE tactile contact, exact Newton-3rd-law grapple & coral reef anchor
+    float tent_touch;                       // [0, 1] tactile contact (fed to I[18])
+    float grapple_dx, grapple_dy;           // Coherent whole-body grapple displacement (px/step)
+    float anchor_damp;                      // (0, 1] coral reef holdfast current damping (1.0 = unanchored)
 
     // Per-organism deterministic ledger accumulators (summed on main thread in slot order!)
     double dH_org;
@@ -363,9 +369,15 @@ typedef struct {
     float kappa_yaw;           // 4.50f  hydrodynamic yaw torque from lateral drag asymmetry
     float k_form;              // 0.35f  frontal cross-section form-drag coefficient on max(0, W_perp/L_par - 0.60)
 
-    // v3.0 Phase 3: ORG_FIN anisotropic hydrofoil/keel & Toxin/Eye polish (CFLSNAP1 v8)
+    // v3.0 Phase 3 / v3.1a: ORG_FIN anisotropic hydrofoil/keel & Toxin/Eye polish (CFLSNAP1 v8)
     bool  enable_fin;          // true   lightweight anisotropic hydrofoil/keel/steering fin organ
-    float mu_fin;              // 0.005f basal tissue upkeep for ORG_FIN
+    float mu_fin;              // 0.0033f basal tissue upkeep for ORG_FIN
+
+    // v3.1b: ORG_TENTACLE 1-DOF octopus deploy/retract + Newton-3rd-law grapple & reef anchor (CFLSNAP1 v9)
+    bool  enable_tentacle;     // true   1-DOF deploy/retract grappling tentacle & coral holdfast
+    float mu_tentacle;         // 0.0040f basal tissue upkeep for ORG_TENTACLE
+    float k_grapple;           // 1.60f  Newton-3rd-law contact grapple impulse gain
+    float kappa_tent_ext;      // 1.80f  1-DOF radial deploy/retract flow gain on ORG_TENTACLE tissue
 } CflParams;
 
 typedef struct {
